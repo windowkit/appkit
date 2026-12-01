@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.34.1](https://github.com/windowkit/appkit/compare/v0.34.0...v0.34.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* a font macOS would download is no match, where asking for one by name put up a download prompt and held the call until it was answered ([#141](https://github.com/windowkit/appkit/issues/141)) ([7560723](https://github.com/windowkit/appkit/commit/75607230f3b4051bb987800e2392bc29a77bd7c1))
+
 ## [0.34.0](https://github.com/windowkit/appkit/compare/v0.33.1...v0.34.0) (2026-11-10)
 
 

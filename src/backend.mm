@@ -2505,11 +2505,14 @@ static PopUpSpec ParsePopUpSpec(Napi::Object o) {
   return s;
 }
 
+static bool BFontAvailable(NSString* name);
+
 // The family asked for when the system has it — a face it matched under
-// another name is not it — and the menu font at that size otherwise.
+// another name is not it, and one it would download is not had (see
+// BFontAvailable) — and the menu font at that size otherwise.
 static NSFont* PopUpFont(NSString* family, double size) {
   CGFloat sz = size > 0 ? size : [NSFont systemFontSize];
-  if (family.length) {
+  if (BFontAvailable(family)) {
     NSFontDescriptor* d = [NSFontDescriptor
         fontDescriptorWithFontAttributes:@{NSFontFamilyAttribute : family}];
     NSFont* f = [NSFont fontWithDescriptor:d size:sz];
@@ -5168,6 +5171,86 @@ static CTFontRef BAtScale(CTFontRef font, double scale) {
   return scaled;
 }
 
+// --- what is installed -----------------------------------------------------
+//
+// macOS lists some 1,300 faces it will download the first time an app asks
+// for one — Hei, Kai, Songti and the rest of the CJK sets among them — and
+// asking by name is enough: `fontWithDescriptor:`, `fontWithName:` and
+// CTFontCreateWithName of such a family, in a process with an NSApp, put up
+// "<app> needs to download the font …" and block the call until it is
+// answered. A browser's font stacks name these families as a matter of
+// course ("PingFang SC", "Hei", …), so every page with a Chinese fallback
+// stopped its process on a prompt per font. So a name is matched only where
+// it is a family or a PostScript name of a face this process can use now —
+// installed, or registered by the process — read from CoreText's collection
+// of available fonts, which lists no downloadable face and activates
+// nothing. The names are kept until the registered fonts change.
+
+static std::atomic<uint64_t> gFontsGeneration{1};
+
+static void BFontsChanged(CFNotificationCenterRef, void*, CFStringRef,
+                          const void*, CFDictionaryRef) {
+  gFontsGeneration++;
+}
+
+/** Whether `name` (any case) is a family or a PostScript name of a face
+ *  available without a download. Names CoreText keeps hidden (".SF NS")
+ *  pass: no download is ever one of them. */
+static bool BFontAvailable(NSString* name) {
+  if (name.length == 0) return false;
+  if ([name hasPrefix:@"."]) return true;
+  static std::mutex lock;
+  static NSSet<NSString*>* names = nil;
+  static uint64_t built = 0;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    CFNotificationCenterAddObserver(
+        CFNotificationCenterGetLocalCenter(), NULL, BFontsChanged,
+        kCTFontManagerRegisteredFontsChangedNotification, NULL,
+        CFNotificationSuspensionBehaviorDeliverImmediately);
+  });
+  NSSet<NSString*>* now = nil;
+  {
+    std::lock_guard<std::mutex> guard(lock);
+    const uint64_t generation = gFontsGeneration.load();
+    if (!names || built != generation) {
+      NSMutableSet<NSString*>* all = [NSMutableSet set];
+      CTFontCollectionRef available =
+          CTFontCollectionCreateFromAvailableFonts(NULL);
+      CFArrayRef faces =
+          available ? CTFontCollectionCreateMatchingFontDescriptors(available)
+                    : NULL;
+      const CFIndex count = faces ? CFArrayGetCount(faces) : 0;
+      for (CFIndex i = 0; i < count; i++) {
+        CTFontDescriptorRef d =
+            (CTFontDescriptorRef)CFArrayGetValueAtIndex(faces, i);
+        for (CFStringRef attribute :
+             {kCTFontFamilyNameAttribute, kCTFontNameAttribute}) {
+          CFStringRef value =
+              (CFStringRef)CTFontDescriptorCopyAttribute(d, attribute);
+          if (!value) continue;
+          [all addObject:((__bridge NSString*)value).lowercaseString];
+          CFRelease(value);
+        }
+      }
+      if (faces) CFRelease(faces);
+      if (available) CFRelease(available);
+      names = [all copy];
+      built = generation;
+    }
+    now = names;
+  }
+  return [now containsObject:name.lowercaseString];
+}
+
+// fontAvailable(name) -> whether a family or PostScript name answers without
+// macOS downloading a font: what matchFont, fontByPostScriptName and
+// listFonts ask before they match one.
+static Napi::Value FontAvailable(const Napi::CallbackInfo& info) {
+  return Napi::Boolean::New(
+      info.Env(), info[0].IsString() && BFontAvailable(BToNSString(info[0])));
+}
+
 // matchFont({ families: [..], size, weight (100-900), italic, scale? })
 //   -> font handle
 // `size` is in the caller's pixels; `scale`, the display's, makes the font
@@ -5192,6 +5275,10 @@ static NSFont* ResolveFamily(NSString* family, double size, double weight,
     font = [NSFont fontWithName:@"Times New Roman" size:size];
   } else if ([lower isEqualToString:@"cursive"]) {
     font = [NSFont fontWithName:@"Snell Roundhand" size:size];
+  } else if (!BFontAvailable(family)) {
+    // not here, or here only for a download (see BFontAvailable): not found,
+    // and the next family in the list gets its turn
+    return nil;
   } else {
     // A named family. Build a descriptor so weight/width participate in
     // matching; verify the match really is this family (CoreText silently
@@ -5817,6 +5904,7 @@ static Napi::Value FontByPostScriptName(const Napi::CallbackInfo& info) {
   NSString* name = BToNSString(info[0]);
   double size = info[1].As<Napi::Number>().DoubleValue();
   const double scale = BScaleOf(info[2]);
+  if (!BFontAvailable(name)) return env.Null();  // nor a download's
   const CGAffineTransform m = CGAffineTransformMakeScale(scale, scale);
   CTFontRef ct = CTFontCreateWithName((__bridge CFStringRef)name,
                                       size / scale, scale == 1 ? NULL : &m);
@@ -5927,6 +6015,8 @@ static Napi::Value ListFonts(const Napi::CallbackInfo& info) {
                          : nil;
   CFArrayRef matches = NULL;
   if (family && family.length > 0) {
+    // a family macOS would download has no faces yet (see BFontAvailable)
+    if (!BFontAvailable(family)) return Napi::Array::New(env);
     CTFontDescriptorRef d = CTFontDescriptorCreateWithAttributes(
         (__bridge CFDictionaryRef)
             @{(__bridge id)kCTFontFamilyNameAttribute : family});
@@ -5983,6 +6073,7 @@ static Napi::Value LoadFontData(const Napi::CallbackInfo& info) {
   CTFontManagerRegisterFontDescriptors((__bridge CFArrayRef)@[ (__bridge id)desc ],
                                        kCTFontManagerScopeProcess, YES, NULL);
   (void)err;
+  gFontsGeneration++;  // the face answers matchFont now, not at the notification
   CTFontRef font = CTFontCreateWithFontDescriptor(desc, 12, NULL);
   CFRelease(desc);
   if (!font) return env.Null();
@@ -8432,6 +8523,7 @@ void InitBackend(Napi::Env env, Napi::Object exports) {
   BFN("surfaceToLayer", SurfaceToLayer);
   BFN("scrollSurface", ScrollSurface);
   BFN("matchFont", MatchFont);
+  BFN("fontAvailable", FontAvailable);
   BFN("fontMetrics", FontMetrics);
   BFN("fontHasGlyph", FontHasGlyph);
   BFN("fontGlyphForCodepoint", FontGlyphForCodepoint);

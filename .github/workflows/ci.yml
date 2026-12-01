@@ -260,6 +260,8 @@ jobs:
         run: node test/text-features.js
       - name: fontFromData reads a face and installs nothing — name matching never finds it
         run: node test/font-from-data.js
+      - name: A font macOS would download is no match — no prompt, and the call is not held
+        run: node test/font-download.js
       - name: A layout's coverage, drawn nowhere — the outlines' own, from a worker too
         run: node test/text-coverage.js
       - name: A paragraph's typesetter, kept and laid out again at other widths

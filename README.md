@@ -921,6 +921,21 @@ process with no audio, and — only where System Audio Recording is allowed —
 taps everything and one process; `test/system-audio-threaded.js` lists and
 refuses from a worker.
 
+## Text: fonts macOS would download
+
+macOS lists some 1,300 faces it downloads on demand, Hei, Kai and Songti among them, and
+asking AppKit or CoreText for one by name, in a process with an NSApp, puts up "<app> needs
+to download the font …" and holds the call until someone answers. A family list is a
+browser's to write, and Chinese fallback stacks name these families as a matter of course,
+so `matchFont`, `fontByPostScriptName`, `listFonts({ family })` and a pop-up's `fontFamily`
+match only a family or a PostScript name of a face available now — installed, or registered
+by the process — and pass over any other, as they pass over a name nobody has. Nothing is
+downloaded and nothing is asked.
+
+- **`fontAvailable(name)`** — whether a family or PostScript name, in any case, is one of
+  those: what the verbs above ask first. Read from CoreText's collection of available fonts,
+  which activates nothing, and kept until the registered fonts change.
+
 ## Text: at a display's scale
 
 A text verb's size is the caller's pixels, and a renderer that draws in device pixels hands

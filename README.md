@@ -627,6 +627,61 @@ native.ctxDrawSurfaceFiltered(win, card, 0, 0, 556, 300, 100, 100, 556, 300, {
 });
 ```
 
+- **`native.ctxDrawFilterGraph(dst, src, graph, dx, dy, images?)`** — an SVG filter
+  graph (`<filter>` and its `fe*` primitives) run over `src` by Metal compute kernels,
+  and what it makes drawn with its corner at (`dx`, `dy`), a `graph.width` x
+  `graph.height` rect under the destination's transform, clip, alpha and blend mode, as
+  `ctxDrawSurface` draws. It is the macOS half of react-x11-components'
+  `docs/prd-svg-filters-gpu.md`: `src` is the source graphic, premultiplied, the filter
+  region's size (its top-left `width` x `height` is read), and nothing is read back.
+  `graph` is that document's `FilterGraph`, `{ width, height, matrix, primitives,
+  precision? }`: `matrix` maps user units to region pixels (what `feTurbulence` and the
+  lights are placed by), and each primitive is `{ kind, inputs, sub, space, params }` —
+  its element name in lower case, its inputs (a result's index, `'SourceGraphic'`,
+  `'SourceAlpha'`, or `null` for the one before), its subregion `[x, y, w, h]` in region
+  pixels, `'srgb'` or `'linear'`, and its numbers, with colours premultiplied sRGB in
+  0–1 and lengths in region pixels: `feflood {rgba}`, `feoffset {dx, dy}`,
+  `fegaussianblur {sdx, sdy}`, `fedropshadow {rgba, dx, dy, sdx, sdy}`,
+  `fecolormatrix {matrix}` (4x5, over straight colour), `fecomponenttransfer {funcs}`
+  (four of `null` or `{ type: 'table' | 'discrete', tableValues }`, `{ type: 'linear',
+  slope, intercept }`, `{ type: 'gamma', amplitude, exponent, offset }`), `fecomposite
+  {op, k}`, `feblend {mode}`, `femerge`, `fetile`, `femorphology {op, rx, ry}`,
+  `fedisplacementmap {scale | scaleX, scaleY, xc, yc}` (a channel's index or letter; a
+  tainted map is the caller's to resolve, as scale 0), `feconvolvematrix {ox, oy,
+  kernel, divisor, bias, tx, ty, edge, preserveAlpha}` (up to 1024 entries),
+  `fediffuselighting` and `fespecularlighting {rgba, surfaceScale, kd, ks, exp, light}`
+  (`light` `{ kind: 'distant' | 'point' | 'spot', azimuth, elevation, x, y, z, px, py,
+  pz, exponent, cone }`, positions in region pixels), `feturbulence {bx, by, octaves,
+  fractal, sel, grad}` (the reference code's lattice, 514 selector entries and 4 x 514 x
+  2 gradients, or a `seed` it is made from here) and `feimage {image}`, an index into
+  `images`, surfaces the region's size. Each primitive is one pass (two to six for a
+  blur) into RGBA16F textures kept between runs, each in its colour space, with a
+  result's texture free again after its last read; `precision: 'float'` makes them
+  RGBA32F, which matches react-x11-components' `runFilter` within 2 levels where half
+  floats lose the colour of a pixel all but transparent that a later primitive makes
+  opaque. The source is read where it lies, without a copy. All of a graph or none:
+  answers false, drawing nothing, for a primitive or a value it does not take, a region
+  past 16384 pixels a side, or no Metal device, so the caller runs the filter itself.
+  A FreeHand-sized group (`feTurbulence` of 4 octaves displacing the source) is 6.6ms
+  at 2198x1172 and 18ms at 4400x2340 on an M1 Pro, where `runFilter` took 319 and
+  1319. The shaders compile at the first call, some 100–200ms.
+- **`native.filterGraphPrimitives()`** — the primitives `ctxDrawFilterGraph` runs, by
+  element name in lower case (`'feturbulence'`, `'fedisplacementmap'`, …), what the
+  PRD's `filterGraph.primitives` is: empty where there is no Metal device or its shaders
+  did not compile. The first call compiles them.
+
+```js
+native.ctxDrawFilterGraph(win, group, {
+  width: 2198, height: 1172, matrix: [1, 0, 0, 1, -40, -1200],
+  primitives: [
+    { kind: 'feturbulence', inputs: [], sub: [0, 0, 2198, 1172], space: 'linear',
+      params: { bx: 0.02, by: 0.02, octaves: 4, fractal: false, sel, grad } },
+    { kind: 'fedisplacementmap', inputs: ['SourceGraphic', 0], sub: [0, 0, 2198, 1172],
+      space: 'linear', params: { scale: 8, xc: 'R', yc: 'G' } },
+  ],
+}, 40, 1200);
+```
+
 - **`native.ctxSetImageSmoothing(surface, quality)`** — how an image or a surface drawn
   scaled or turned is resampled: `'none'` (the nearest pixel), `'low'`, `'medium'` or
   `'high'`, the 2D canvas's `imageSmoothingEnabled` and `imageSmoothingQuality`. It is

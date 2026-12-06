@@ -14,7 +14,8 @@
         "src/player.mm",
         "src/capture.mm",
         "src/systemaudio.mm",
-        "src/displaystream.mm"
+        "src/displaystream.mm",
+        "src/filtergraph.mm"
       ],
       "include_dirs": [
         "<!@(node -p \"require('node-addon-api').include\")"
@@ -29,6 +30,7 @@
         "libraries": [
           "-framework Cocoa",
           "-framework QuartzCore",
+          "-framework Metal",
           "-framework Accelerate",
           "-framework CoreText",
           "-framework CoreGraphics",

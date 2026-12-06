@@ -1874,6 +1874,8 @@ void InitCapture(Napi::Env env, Napi::Object exports);
 void InitSystemAudio(Napi::Env env, Napi::Object exports);
 // src/displaystream.mm — a display or a window as ScreenCaptureKit's stream.
 void InitDisplayStream(Napi::Env env, Napi::Object exports);
+// filtergraph.mm: ctxDrawFilterGraph, an SVG filter graph run by Metal.
+void InitFilterGraph(Napi::Env env, Napi::Object exports);
 
 static Napi::Object Init(Napi::Env env, Napi::Object exports) {
 #define FN(js, fn) exports.Set(js, Napi::Function::New(env, fn))
@@ -1925,6 +1927,7 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports) {
   InitCapture(env, exports);
   InitSystemAudio(env, exports);
   InitDisplayStream(env, exports);
+  InitFilterGraph(env, exports);
   return exports;
 }
 

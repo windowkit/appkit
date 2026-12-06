@@ -250,18 +250,17 @@ function turbulenceAt(lat, p, m, x, y) {
   }
   return out;
 }
-for (const [label, p, m, given] of [
-  ['turbulence, lattice given', { bx: 0.05, by: 0.03, octaves: 4, fractal: false, seed: 7 }, [1.5, 0, 0, 1.5, -20, 10], true],
-  ['fractal noise, by seed', { bx: 0.08, by: 0.08, octaves: 3, fractal: true, seed: 2 }, [1, 0.2, -0.1, 1, 0, 0], false],
-  ['turbulence far from the origin', { bx: 0.02, by: 0.02, octaves: 4, fractal: false, seed: 0 }, [2, 0, 0, 2, -20000, -50000], true],
-]) {
+/** A turbulence's pixels against the reference code's, and how far apart,
+ *  inside `sub` and transparent outside it. */
+function checkTurbulence(label, p, m, given, sub = full) {
   const lat = lattice(p.seed);
   const params = given ? { ...p, ...lat } : p;
-  const px = draw([{ kind: 'feturbulence', inputs: [], sub: full, space: 'srgb', params }], { matrix: m, precision: 'float' });
+  const px = draw([{ kind: 'feturbulence', inputs: [], sub, space: 'srgb', params }], { matrix: m, precision: 'float' });
   let worst = 0;
   for (let y = 0; y < H; y += 3) {
     for (let x = 0; x < W; x += 3) {
-      const c = turbulenceAt(lat, p, m, x, y);
+      const inside = x >= sub[0] && y >= sub[1] && x < sub[0] + sub[2] && y < sub[1] + sub[3];
+      const c = inside ? turbulenceAt(lat, p, m, x, y) : [0, 0, 0, 0];
       const got = at(px, x, y);
       // compared premultiplied, where the plane is made
       for (let k = 0; k < 4; k++) {
@@ -272,6 +271,27 @@ for (const [label, p, m, given] of [
     }
   }
   ok(px && worst <= 2, `${label}: off by ${worst.toFixed(2)}`);
+}
+const TURBULENCES = [
+  ['turbulence, lattice given', { bx: 0.05, by: 0.03, octaves: 4, fractal: false, seed: 7 }, [1.5, 0, 0, 1.5, -20, 10], true],
+  ['fractal noise, by seed', { bx: 0.08, by: 0.08, octaves: 3, fractal: true, seed: 2 }, [1, 0.2, -0.1, 1, 0, 0], false],
+  ['turbulence far from the origin', { bx: 0.02, by: 0.02, octaves: 4, fractal: false, seed: 0 }, [2, 0, 0, 2, -20000, -50000], true],
+];
+for (const [label, p, m, given] of TURBULENCES) checkTurbulence(label, p, m, given);
+// a turbulence is kept by every number it is made from: each again, the
+// other way round, from what was kept, and each one that differs from a
+// kept one only in its seed, its translation, its subregion or its
+// frequency made anew
+for (const [label, p, m, given] of TURBULENCES.slice().reverse()) {
+  checkTurbulence(`${label}, again`, p, m, given);
+}
+{
+  const [, p, m] = TURBULENCES[1];
+  checkTurbulence('another seed', { ...p, seed: 3 }, m, false);
+  checkTurbulence('another translation', p, [m[0], m[1], m[2], m[3], m[4] + 1, m[5]], false);
+  checkTurbulence('another subregion', p, m, false, [4, 4, 30, 20]);
+  checkTurbulence('another frequency', { ...p, bx: 0.09 }, m, false);
+  checkTurbulence('the first, again', p, m, false);
 }
 
 // a specular light over a flat, opaque surface: N is (0, 0, 1) everywhere
@@ -354,6 +374,18 @@ for (const [label, prims, extra] of [
   }
   times.sort((a, b) => a - b);
   console.log(`filter-graph: ${w}x${h} turbulence > displacement, ${times[4].toFixed(1)}ms a frame`);
+  // and run by turns with a small graph, as a page of filters of several
+  // sizes runs them: the planes of each size are kept for the next
+  const small = { width: 70, height: 291, matrix: [1, 0, 0, 1, 0, 0], primitives: graph.primitives.map((q) => ({ ...q, sub: [0, 0, 70, 291] })) };
+  const turns = [];
+  for (let i = 0; i < 8; i++) {
+    const t = process.hrtime.bigint();
+    n.ctxDrawFilterGraph(dst, big, graph, 0, 0);
+    n.ctxDrawFilterGraph(dst, big, small, 0, 0);
+    turns.push(Number(process.hrtime.bigint() - t) / 1e6);
+  }
+  turns.sort((a, b) => a - b);
+  console.log(`filter-graph: the same by turns with 70x291, ${turns[4].toFixed(1)}ms a pair`);
 }
 
 if (failed) {

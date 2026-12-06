@@ -655,16 +655,18 @@ native.ctxDrawSurfaceFiltered(win, card, 0, 0, 556, 300, 100, 100, 556, 300, {
   fractal, sel, grad}` (the reference code's lattice, 514 selector entries and 4 x 514 x
   2 gradients, or a `seed` it is made from here) and `feimage {image}`, an index into
   `images`, surfaces the region's size. Each primitive is one pass (two to six for a
-  blur) into RGBA16F textures kept between runs, each in its colour space, with a
-  result's texture free again after its last read; `precision: 'float'` makes them
-  RGBA32F, which matches react-x11-components' `runFilter` within 2 levels where half
-  floats lose the colour of a pixel all but transparent that a later primitive makes
-  opaque. The source is read where it lies, without a copy. All of a graph or none:
+  blur) into RGBA16F textures kept between runs, of every size a page runs as far
+  as 384MB, each in its colour space, with a result's texture free again after its
+  last read; an `feTurbulence` is kept, as far as 192MB, by every number it is made
+  from, so a graph run again over a source that changed makes its noise once;
+  `precision: 'float'` makes them RGBA32F, which matches react-x11-components'
+  `runFilter` within 2 levels where half floats lose the colour of a pixel all but
+  transparent that a later primitive makes opaque. The source is read where it lies, without a copy. All of a graph or none:
   answers false, drawing nothing, for a primitive or a value it does not take, a region
   past 16384 pixels a side, or no Metal device, so the caller runs the filter itself.
   A FreeHand-sized group (`feTurbulence` of 4 octaves displacing the source) is 6.6ms
-  at 2198x1172 and 18ms at 4400x2340 on an M1 Pro, where `runFilter` took 319 and
-  1319. The shaders compile at the first call, some 100–200ms.
+  at 2198x1172 and 18ms at 4400x2340 on an M1 Pro the first time, where `runFilter`
+  took 319 and 1319, and 2.5ms at 2198x1172 each time after, its noise kept. The shaders compile at the first call, some 100–200ms.
 - **`native.filterGraphPrimitives()`** — the primitives `ctxDrawFilterGraph` runs, by
   element name in lower case (`'feturbulence'`, `'fedisplacementmap'`, …), what the
   PRD's `filterGraph.primitives` is: empty where there is no Metal device or its shaders

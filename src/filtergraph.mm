@@ -21,7 +21,8 @@
 //      from a pool, each in its primitive's colour space — a
 //      conversion is done where an input is read, never as a pass of its
 //      own — and a result's texture goes back to the run's free list after
-//      its last read, as runFilter lets a plane go;
+//      its last read, as runFilter lets a plane go; an feTurbulence is
+//      kept by its numbers, and a run after takes it as it is;
 //   4. the last result, in sRGB, premultiplied 8-bit into a shared buffer;
 //      the command buffer is waited for, and the buffer drawn as a CGImage
 //      with its corner at (dx, dy) under the destination's state, as
@@ -1219,17 +1220,26 @@ GPU* TheGPU() {
 
 // Free plane textures, kept between runs: a scroll runs the same graph at
 // the same size every frame. A run takes from here and gives back only once
-// its command buffer is done, so two threads never share one in flight;
-// what is kept is the last run's size, as many as it held at most.
+// its command buffer is done, so two threads never share one in flight.
+// What is kept is the newest, of any size, as far as kPoolBytes: a page
+// with filters of several sizes — FreeHand's two groups larger than the
+// window and its dozens of small ones — made textures of 40MB again at
+// almost every run while only the last run's size was kept.
 std::mutex gPoolLock;
-std::vector<id<MTLTexture>> gPool;
+std::vector<id<MTLTexture>> gPool;  // oldest first
 // the output buffer, kept likewise while no image is drawing from it
 id<MTLBuffer> gSpareOut;
+constexpr size_t kPoolBytes = 384u << 20;
+constexpr size_t kPoolMost = 32;
+
+size_t PlaneBytes(id<MTLTexture> t) {
+  return (size_t)t.width * t.height * (t.pixelFormat == MTLPixelFormatRGBA32Float ? 16 : 8);
+}
 
 id<MTLTexture> NewPlane(GPU* g, long w, long h, MTLPixelFormat format) {
   {
     std::lock_guard<std::mutex> lock(gPoolLock);
-    for (size_t i = 0; i < gPool.size(); i++) {
+    for (size_t i = gPool.size(); i-- > 0;) {
       if ((long)gPool[i].width == w && (long)gPool[i].height == h &&
           gPool[i].pixelFormat == format) {
         id<MTLTexture> t = gPool[i];
@@ -1248,19 +1258,77 @@ id<MTLTexture> NewPlane(GPU* g, long w, long h, MTLPixelFormat format) {
   return [g->device newTextureWithDescriptor:d];
 }
 
-void GiveBack(std::vector<id<MTLTexture>>& planes, long w, long h, MTLPixelFormat format) {
+void GiveBack(std::vector<id<MTLTexture>>& planes) {
   std::lock_guard<std::mutex> lock(gPoolLock);
-  // only the size just run is worth keeping
-  gPool.erase(std::remove_if(gPool.begin(), gPool.end(),
-                             [&](id<MTLTexture> t) {
-                               return (long)t.width != w || (long)t.height != h ||
-                                      t.pixelFormat != format;
-                             }),
-              gPool.end());
   for (auto& t : planes) {
-    if (t && gPool.size() < 8) gPool.push_back(t);
+    if (t) gPool.push_back(t);
   }
   planes.clear();
+  // the oldest go first, past what is kept
+  size_t total = 0;
+  for (auto& t : gPool) total += PlaneBytes(t);
+  size_t drop = 0;
+  while (drop < gPool.size() && (total > kPoolBytes || gPool.size() - drop > kPoolMost)) {
+    total -= PlaneBytes(gPool[drop]);
+    drop++;
+  }
+  gPool.erase(gPool.begin(), gPool.begin() + drop);
+}
+
+// Turbulences made, kept by everything they are made from: an feTurbulence
+// is the same noise at every run of a graph whose numbers for it did not
+// change, and FreeHand's runs its filters again at each step of a scroll
+// that changes the strokes they displace, the noise and all. Made once,
+// in the run's own precision, and taken as an input after; only a run that
+// completed adds one. The newest are kept, as far as kNoiseBytes.
+struct KeptNoise {
+  long W, H;
+  MTLPixelFormat format;
+  TurbulenceArgs args;
+  std::vector<int32_t> sel;
+  std::vector<float> grad;
+  id<MTLTexture> tex;
+};
+std::mutex gNoiseLock;
+std::vector<KeptNoise> gNoise;  // oldest first
+constexpr size_t kNoiseBytes = 192u << 20;
+constexpr size_t kNoiseMost = 8;
+
+bool SameNoise(const KeptNoise& k, long W, long H, MTLPixelFormat format,
+               const TurbulenceArgs& a, const std::vector<int32_t>& sel,
+               const std::vector<float>& grad) {
+  return k.W == W && k.H == H && k.format == format &&
+         memcmp(&k.args, &a, sizeof a) == 0 && k.sel == sel && k.grad == grad;
+}
+
+id<MTLTexture> KeptNoiseFor(long W, long H, MTLPixelFormat format, const TurbulenceArgs& a,
+                            const std::vector<int32_t>& sel, const std::vector<float>& grad) {
+  std::lock_guard<std::mutex> lock(gNoiseLock);
+  for (size_t i = 0; i < gNoise.size(); i++) {
+    if (!SameNoise(gNoise[i], W, H, format, a, sel, grad)) continue;
+    // the newest last
+    KeptNoise k = std::move(gNoise[i]);
+    gNoise.erase(gNoise.begin() + i);
+    gNoise.push_back(std::move(k));
+    return gNoise.back().tex;
+  }
+  return nil;
+}
+
+void KeepNoise(KeptNoise&& made) {
+  std::lock_guard<std::mutex> lock(gNoiseLock);
+  for (auto& k : gNoise) {
+    if (SameNoise(k, made.W, made.H, made.format, made.args, made.sel, made.grad)) return;
+  }
+  gNoise.push_back(std::move(made));
+  size_t total = 0;
+  for (auto& k : gNoise) total += PlaneBytes(k.tex);
+  size_t drop = 0;
+  while (drop < gNoise.size() && (total > kNoiseBytes || gNoise.size() - drop > kNoiseMost)) {
+    total -= PlaneBytes(gNoise[drop].tex);
+    drop++;
+  }
+  gNoise.erase(gNoise.begin(), gNoise.begin() + drop);
 }
 
 // A surface as a texture to read: the IOSurface under it, a buffer over its
@@ -1562,6 +1630,8 @@ static Napi::Value CtxDrawFilterGraph(const Napi::CallbackInfo& info) {
     left[count - 1]++;
     std::vector<Plane> results(count);
     Plane source{srcTex, false, false, false};
+    // the turbulences this run makes, kept once it has completed
+    std::vector<KeptNoise> noises;
     auto input = [&](int ref) {
       Plane p = ref >= 0 ? results[ref] : source;
       if (ref == kSourceAlpha) p.alpha = true;
@@ -1798,9 +1868,9 @@ static Napi::Value CtxDrawFilterGraph(const Napi::CallbackInfo& info) {
           a.sub = n.sub;
           const double* m = graph.matrix;
           double det = m[0] * m[3] - m[1] * m[2];
-          made.tex = plane();
-          if (!ok) break;
           if (!det || n.octaves == 0) {
+            made.tex = plane();
+            if (!ok) break;
             FloodArgs f{Sub{0, 0, 0, 0}, {0, 0, 0, 0}};
             run.Dispatch(P_FLOOD, made.tex, nil, nil, &f, sizeof f);
             break;
@@ -1824,9 +1894,19 @@ static Napi::Value CtxDrawFilterGraph(const Napi::CallbackInfo& info) {
           a.by = (float)n.by;
           a.octaves = n.octaves;
           a.fractal = n.fractal ? 1 : 0;
+          // kept, it is no plane of the run's: never freed into its spares
+          made.pooled = false;
+          made.tex = KeptNoiseFor(W, H, run.format, a, n.sel, n.grad);
+          if (made.tex) break;
+          made.tex = NewPlane(g, W, H, run.format);
+          if (!made.tex) {
+            ok = false;
+            break;
+          }
           run.Dispatch(P_TURBULENCE, made.tex, nil, nil, &a, sizeof a, n.sel.data(),
                        n.sel.size() * sizeof(int32_t), n.grad.data(),
                        n.grad.size() * sizeof(float));
+          noises.push_back(KeptNoise{W, H, run.format, a, n.sel, n.grad, made.tex});
           break;
         }
         case K_IMAGE: {
@@ -1887,8 +1967,9 @@ static Napi::Value CtxDrawFilterGraph(const Napi::CallbackInfo& info) {
       [cb waitUntilCompleted];
       if (cb.status != MTLCommandBufferStatusCompleted) ok = false;
     }
-    GiveBack(run.held, W, H, run.format);
+    GiveBack(run.held);
     if (!ok) return no();
+    for (auto& k : noises) KeepNoise(std::move(k));
 
     // the bytes as an image, drawn as ctxDrawSurface draws a surface; the
     // buffer goes back to be the next run's once the image lets it go

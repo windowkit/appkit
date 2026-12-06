@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.35.0](https://github.com/windowkit/appkit/compare/v0.34.1...v0.35.0) (2026-12-06)
+
+
+### Features
+
+* ctxDrawFilterGraph, an SVG filter graph run by Metal and drawn into a surface ([#143](https://github.com/windowkit/appkit/issues/143)) ([2c1c81c](https://github.com/windowkit/appkit/commit/2c1c81c960a2d03ad62651a12971950b7db81c60))
+
 ## [0.34.1](https://github.com/windowkit/appkit/compare/v0.34.0...v0.34.1) (2026-12-01)
 
 

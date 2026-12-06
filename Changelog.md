@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.35.1](https://github.com/windowkit/appkit/compare/v0.35.0...v0.35.1) (2026-12-06)
+
+
+### Performance Improvements
+
+* ctxDrawFilterGraph keeps an feTurbulence by its numbers, and planes of every size a page runs ([#145](https://github.com/windowkit/appkit/issues/145)) ([f734c6c](https://github.com/windowkit/appkit/commit/f734c6c40ba4c2a0448913b8152f32a7b4542c9a))
+
 ## [0.35.0](https://github.com/windowkit/appkit/compare/v0.34.1...v0.35.0) (2026-12-06)
 
 

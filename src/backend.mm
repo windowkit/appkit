@@ -1774,6 +1774,27 @@ bool CALSurfaceBitmap(Napi::Value v, CALSurfaceBits* out) {
   return true;
 }
 
+// A surface's parts, for filtergraph.mm's ctxDrawFilterGraph: its context,
+// its bitmap and the IOSurface under it, if any. False, with the error
+// pending, where the handle is not a live surface.
+struct CALSurfaceView {
+  CGContextRef ctx;
+  IOSurfaceRef iosurface;
+  uint8_t* data;
+  size_t width, height, bytesPerRow;
+};
+bool CALSurfaceViewOf(Napi::Value v, CALSurfaceView* out) {
+  CALSurface* s = SurfaceFrom(v);
+  if (!s) return false;
+  out->ctx = s->ctx;
+  out->iosurface = s->iosurface;
+  out->data = (uint8_t*)CGBitmapContextGetData(s->ctx);
+  out->width = s->width;
+  out->height = s->height;
+  out->bytesPerRow = CGBitmapContextGetBytesPerRow(s->ctx);
+  return true;
+}
+
 // For the fire-and-forget drawing verbs: the context to draw into, or a
 // scratch bitmap when the surface is released (the error is already
 // pending; the stroke lands nowhere anyone looks).

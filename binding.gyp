@@ -15,7 +15,8 @@
         "src/capture.mm",
         "src/systemaudio.mm",
         "src/displaystream.mm",
-        "src/filtergraph.mm"
+        "src/filtergraph.mm",
+        "src/videocodec.mm"
       ],
       "include_dirs": [
         "<!@(node -p \"require('node-addon-api').include\")"

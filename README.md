@@ -813,7 +813,9 @@ frames are in flight.
     `time` is the number the frame was handed in with. A frame the encoder let go is
     answered `{ dropped: true, time }`, and one that failed with `onOutput(error)`. Each
     frame gets exactly one answer, in the order the frames went in.
-- **`native.videoEncode(id, frame, time, { key })`** → `true` when the frame was taken.
+- **`native.videoEncode(id, frame, time, { key })`** → `true` when the frame was taken
+  and its answer will come; `false` when the encoder is closed, and none will. A throw
+  means the frame was refused at the call, and says why.
   - `frame` is `{ format: 'I420' | 'NV12', width, height, planes, strides }` at the
     encoder's size, copied before the call returns.
   - `time` only has to rise.
@@ -827,8 +829,8 @@ frames are in flight.
   - `onOutput(error)` is called where a frame did not decode, which is a receiver's cue to
     ask for a key frame.
   - Each frame gets exactly one answer, in order.
-- **`native.videoDecode(id, data, time)`** → `true` when the frame was taken. `data` is one
-  Annex-B access unit. The decoder makes its format description from the parameter sets it
+- **`native.videoDecode(id, data, time)`** → `true`, `false` or a throw, as `videoEncode`
+  answers. `data` is one Annex-B access unit, with a picture in it. The decoder makes its format description from the parameter sets it
   finds, and makes it again when they change, as a new size does. Access unit delimiters
   are dropped.
 - **`native.closeVideoDecoder(id)`** closes it.

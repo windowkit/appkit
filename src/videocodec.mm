@@ -20,8 +20,9 @@
 //   frame, in the order they were handed in.
 // - videoEncode(id, frame, time, { key }) -> bool: `frame` is { format:
 //   'I420'|'NV12', width, height, planes: [Uint8Array], strides: [number] },
-//   copied before the call returns. `key` asks for a key frame. False where
-//   the encoder is closed or the frame could not be handed over.
+//   copied before the call returns. `key` asks for a key frame. True when it
+//   was taken, and its answer will come; false where the encoder is closed,
+//   and none will; a throw where it was refused at the call, saying why.
 // - videoEncoderConfigure(id, { bitRate, maxBitRate, frameRate }).
 // - closeVideoEncoder(id).
 // - createVideoDecoder({ codec }, onOutput) -> id. onOutput(null, { format:
@@ -29,7 +30,8 @@
 //   dropped: true, time } for a frame it let go; onOutput(error) where a frame
 //   did not decode, which is a decoder's ask for a key frame. One answer a
 //   frame, in order: WebRTC's streams have no frames out of order.
-// - videoDecode(id, data, time) -> bool: one access unit, Annex-B. The
+// - videoDecode(id, data, time) -> bool: one access unit, Annex-B, as
+//   videoEncode answers: true taken, false closed, a throw refused. The
 //   decoder makes its format description from the parameter sets it finds,
 //   and makes it again where they change, which a new size does.
 // - closeVideoDecoder(id).
@@ -146,10 +148,12 @@ class Line : public std::enable_shared_from_this<Line> {
     Unref();
     return true;
   }
-  // On the environment's thread, as a frame is handed over.
+  // On the environment's thread, as a frame is handed over, and Idle as one
+  // the codec refused at the call is taken back.
   void Busy() {
     if (inFlight_++ == 0) Ref();
   }
+  void Idle() { Done(); }
   // From any thread: the output queued for the environment's thread. The
   // frame it answers is done with there.
   void Send(Output* out, std::shared_ptr<std::atomic<bool>> closed) {
@@ -655,12 +659,17 @@ static Napi::Value VideoEncode(const Napi::CallbackInfo& info) {
 
   CVPixelBufferPoolRef pool = VTCompressionSessionGetPixelBufferPool(enc->session);
   CVPixelBufferRef pb = nullptr;
-  if (!pool || CVPixelBufferPoolCreatePixelBuffer(nullptr, pool, &pb) != kCVReturnSuccess) {
-    return Napi::Boolean::New(env, false);
+  CVReturn cr = pool ? CVPixelBufferPoolCreatePixelBuffer(nullptr, pool, &pb) : kCVReturnInvalidArgument;
+  if (cr != kCVReturnSuccess || !pb) {
+    Napi::Error::New(env, "videoEncode: no pixel buffer (CVReturn " + std::to_string((int)cr) + ")")
+        .ThrowAsJavaScriptException();
+    return env.Undefined();
   }
   if (!FillNV12(pb, format, w, h, planes, strides)) {
     CVPixelBufferRelease(pb);
-    return Napi::Boolean::New(env, false);
+    Napi::Error::New(env, "videoEncode: the pixel buffer could not be written")
+        .ThrowAsJavaScriptException();
+    return env.Undefined();
   }
   NSDictionary* props =
       key ? @{(__bridge NSString*)kVTEncodeFrameOptionKey_ForceKeyFrame : @YES} : nil;
@@ -673,14 +682,14 @@ static Napi::Value VideoEncode(const Napi::CallbackInfo& info) {
                                                 (__bridge CFDictionaryRef)props, ref, nullptr);
   CVPixelBufferRelease(pb);
   if (st != noErr) {
-    // the callback was not called: answer the frame from here
+    // refused at the call: no answer comes, so it is thrown here
     delete ref;
-    Output* out = new Output();
-    out->time = time;
-    out->error = StatusText("VTCompressionSessionEncodeFrame", st);
-    enc->line->Send(out, enc->closed);
+    enc->line->Idle();
+    Napi::Error::New(env, StatusText("VTCompressionSessionEncodeFrame", st))
+        .ThrowAsJavaScriptException();
+    return env.Undefined();
   }
-  return Napi::Boolean::New(env, st == noErr);
+  return Napi::Boolean::New(env, true);
 }
 
 static Napi::Value VideoEncoderConfigure(const Napi::CallbackInfo& info) {
@@ -935,13 +944,10 @@ static Napi::Value VideoDecode(const Napi::CallbackInfo& info) {
     avcc.insert(avcc.end(), nal.first, nal.second);
   }
 
-  auto fail = [&](std::string message) {
-    dec->line->Busy();
-    Output* out = new Output();
-    out->time = time;
-    out->error = std::move(message);
-    dec->line->Send(out, dec->closed);
-    return Napi::Boolean::New(env, false);
+  // refused at the call: no answer comes, so it is thrown here
+  auto fail = [&](std::string message) -> Napi::Value {
+    Napi::Error::New(env, message).ThrowAsJavaScriptException();
+    return env.Undefined();
   };
 
   std::lock_guard<std::mutex> l(dec->mu);
@@ -951,7 +957,7 @@ static Napi::Value VideoDecode(const Napi::CallbackInfo& info) {
     OSStatus st = SessionFor(dec.get(), sets.empty() ? dec->sets : sets);
     if (st != noErr) return fail(StatusText("making a decoder", st));
   }
-  if (avcc.empty()) return Napi::Boolean::New(env, true);
+  if (avcc.empty()) return fail("videoDecode: no picture in the access unit, only parameter sets");
 
   CMBlockBufferRef block = nullptr;
   OSStatus st = CMBlockBufferCreateWithMemoryBlock(nullptr, nullptr, avcc.size(), nullptr,
@@ -977,13 +983,9 @@ static Napi::Value VideoDecode(const Napi::CallbackInfo& info) {
                                          kVTDecodeFrame_EnableAsynchronousDecompression, ref, &out);
   CFRelease(sample);
   if (st != noErr) {
-    // refused at the call: the callback is not called, so answer from here
     delete ref;
-    Output* o = new Output();
-    o->time = time;
-    o->error = StatusText("VTDecompressionSessionDecodeFrame", st);
-    dec->line->Send(o, dec->closed);
-    return Napi::Boolean::New(env, false);
+    dec->line->Idle();
+    return fail(StatusText("VTDecompressionSessionDecodeFrame", st));
   }
   return Napi::Boolean::New(env, true);
 }

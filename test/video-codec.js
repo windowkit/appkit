@@ -158,6 +158,12 @@ function refusals() {
   native.closeVideoEncoder(enc);
   if (native.videoEncode(enc, frame(64, 64, 0), 0) !== false) fail('a closed encoder took a frame');
   native.closeVideoEncoder(enc); // twice is nothing
+  const dec = native.createVideoDecoder({ codec: 'h264' }, () => fail('an answer to a refused frame'));
+  // a slice with no parameter sets ever seen: refused at the call
+  throws(() => native.videoDecode(dec, new Uint8Array([0, 0, 0, 1, 0x41, 0x9a, 1, 2]), 0), 'a frame before any SPS');
+  throws(() => native.videoDecode(dec, new Uint8Array([1, 2, 3]), 0), 'no access unit at all');
+  native.closeVideoDecoder(dec);
+  if (native.videoDecode(dec, new Uint8Array([0, 0, 0, 1, 0x65]), 0) !== false) fail('a closed decoder took a frame');
 }
 
 async function run(where) {

@@ -17,7 +17,11 @@
 //   or VPS, SPS and PPS) in front of every key frame, `time` the number the
 //   frame was handed in with; onOutput(null, { dropped: true, time }) for one
 //   the encoder let go; onOutput(error) where a frame failed. One answer a
-//   frame, in the order they were handed in.
+//   frame, in the order they were handed in. `maxSliceBytes` is a limit the
+//   encoder has to hold H.264's slices to, for RTP's packetization mode 0;
+//   an encoder that has no such limit refuses it with a throw rather than
+//   ignore it, and no H.264 encoder on macOS 26 has one: each answers
+//   kVTPropertyNotSupportedErr. Nor does HEVC take it.
 // - videoEncode(id, frame, time, { key }) -> bool: `frame` is { format:
 //   'I420'|'NV12', width, height, planes: [Uint8Array], strides: [number] },
 //   copied before the call returns. `key` asks for a key frame. True when it
@@ -551,9 +555,30 @@ static Napi::Value CreateVideoEncoder(const Napi::CallbackInfo& info) {
   // key frames on request: a call asks for one where a decoder lost its way
   SetNumber(s, kVTCompressionPropertyKey_MaxKeyFrameInterval, keyInterval > 0 ? keyInterval : 3600);
   SetRates(s, bitRate, maxBitRate, frameRate);
-  if (sliceBytes > 0 && type == kCMVideoCodecType_H264) {
-    // not every encoder honours it; the hardware one on Apple silicon does
-    SetNumber(s, CFSTR("MaxH264SliceBytes"), sliceBytes);
+  if (sliceBytes > 0) {
+    // a limit mode 0 sends each NAL unit under, so one that is not held is
+    // packets too large to send: refused, not ignored. The H.264 encoders of
+    // macOS 26 answer kVTPropertyNotSupportedErr, and the only knob they have,
+    // a slice count, stops at a slice a macroblock row, which a detailed
+    // frame makes several kilobytes of
+    OSStatus set = kVTPropertyNotSupportedErr;
+    if (type == kCMVideoCodecType_H264) {
+      int64_t limit = (int64_t)sliceBytes;
+      CFNumberRef n = CFNumberCreate(nullptr, kCFNumberSInt64Type, &limit);
+      set = VTSessionSetProperty(s, kVTCompressionPropertyKey_MaxH264SliceBytes, n);
+      CFRelease(n);
+    }
+    if (set != noErr) {
+      VTCompressionSessionInvalidate(s);
+      CFRelease(s);
+      enc->session = nullptr;
+      enc->line->Close();
+      Napi::Error::New(env, "createVideoEncoder: this encoder holds no slice to maxSliceBytes "
+                            "(OSStatus " +
+                                std::to_string((int)set) + ")")
+          .ThrowAsJavaScriptException();
+      return env.Undefined();
+    }
   }
   VTCompressionSessionPrepareToEncodeFrames(s);
 

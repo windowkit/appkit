@@ -806,8 +806,10 @@ frames are in flight.
   - `realTime` (the default) turns on low-latency rate control for H.264. Frames are never
     reordered, and a key frame comes only every `keyFrameInterval` frames (3600 by default)
     or when asked for.
-  - `maxSliceBytes` holds H.264 slices under a size, for RTP's packetization mode 0, where
-    the encoder honours it.
+  - `maxSliceBytes` holds H.264 slices under a size, for RTP's packetization mode 0. An
+    encoder with no such limit **throws** rather than ignore it, and HEVC always does. On
+    macOS 26 no H.264 encoder has one (`kVTPropertyNotSupportedErr`), so a caller that
+    offers mode 0 asks first, by making an encoder with the limit.
   - `onOutput(null, { data, key, time })` is called for each frame. `data` is **Annex-B**,
     with the parameter sets (SPS and PPS, or VPS, SPS and PPS) in front of every key frame.
     `time` is the number the frame was handed in with. A frame the encoder let go is

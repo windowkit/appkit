@@ -810,8 +810,9 @@ frames are in flight.
     the encoder honours it.
   - `onOutput(null, { data, key, time })` is called for each frame. `data` is **Annex-B**,
     with the parameter sets (SPS and PPS, or VPS, SPS and PPS) in front of every key frame.
-    `time` is the number the frame was handed in with. `onOutput(error)` is called for a
-    frame that failed.
+    `time` is the number the frame was handed in with. A frame the encoder let go is
+    answered `{ dropped: true, time }`, and one that failed with `onOutput(error)`. Each
+    frame gets exactly one answer, in the order the frames went in.
 - **`native.videoEncode(id, frame, time, { key })`** → `true` when the frame was taken.
   - `frame` is `{ format: 'I420' | 'NV12', width, height, planes, strides }` at the
     encoder's size, copied before the call returns.
@@ -822,8 +823,10 @@ frames are in flight.
 - **`native.createVideoDecoder({ codec }, onOutput)`** → `id`.
   - `onOutput(null, { format: 'I420', width, height, planes, strides, time })` is called
     for each picture.
+  - `{ dropped: true, time }` answers a frame the decoder let go.
   - `onOutput(error)` is called where a frame did not decode, which is a receiver's cue to
     ask for a key frame.
+  - Each frame gets exactly one answer, in order.
 - **`native.videoDecode(id, data, time)`** → `true` when the frame was taken. `data` is one
   Annex-B access unit. The decoder makes its format description from the parameter sets it
   finds, and makes it again when they change, as a new size does. Access unit delimiters

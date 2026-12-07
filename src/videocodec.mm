@@ -15,7 +15,9 @@
 //   default), 'require' or 'deny'. onOutput(null, { data, key, time }) for
 //   each frame it codes, `data` Annex-B with the parameter sets (SPS and PPS,
 //   or VPS, SPS and PPS) in front of every key frame, `time` the number the
-//   frame was handed in with; onOutput(error) where a frame failed.
+//   frame was handed in with; onOutput(null, { dropped: true, time }) for one
+//   the encoder let go; onOutput(error) where a frame failed. One answer a
+//   frame, in the order they were handed in.
 // - videoEncode(id, frame, time, { key }) -> bool: `frame` is { format:
 //   'I420'|'NV12', width, height, planes: [Uint8Array], strides: [number] },
 //   copied before the call returns. `key` asks for a key frame. False where
@@ -23,9 +25,10 @@
 // - videoEncoderConfigure(id, { bitRate, maxBitRate, frameRate }).
 // - closeVideoEncoder(id).
 // - createVideoDecoder({ codec }, onOutput) -> id. onOutput(null, { format:
-//   'I420', width, height, planes, strides, time }) for each picture;
-//   onOutput(error) where a frame did not decode, which is a decoder's ask
-//   for a key frame.
+//   'I420', width, height, planes, strides, time }) for each picture, {
+//   dropped: true, time } for a frame it let go; onOutput(error) where a frame
+//   did not decode, which is a decoder's ask for a key frame. One answer a
+//   frame, in order: WebRTC's streams have no frames out of order.
 // - videoDecode(id, data, time) -> bool: one access unit, Annex-B. The
 //   decoder makes its format description from the parameter sets it finds,
 //   and makes it again where they change, which a new size does.
@@ -128,6 +131,7 @@ struct Output {
   std::vector<uint8_t> planes[3];
   int strides[3] = {0, 0, 0};
   bool picture = false;
+  bool dropped = false;  // the codec let the frame go, with no error
 };
 
 // One codec's line to the environment that made it: a threadsafe function
@@ -195,7 +199,9 @@ class Line : public std::enable_shared_from_this<Line> {
   static Napi::Value Materialize(Napi::Env env, const Output& o) {
     if (!o.error.empty()) return env.Undefined();
     Napi::Object r = Napi::Object::New(env);
-    if (o.picture) {
+    if (o.dropped) {
+      r.Set("dropped", true);
+    } else if (o.picture) {
       r.Set("format", "I420");
       r.Set("width", o.width);
       r.Set("height", o.height);
@@ -361,7 +367,8 @@ static void EncodedFrame(void* outputRef, void* frameRef, OSStatus status,
     return;
   }
   if (!sample || (flags & kVTEncodeInfo_FrameDropped)) {
-    // a frame the encoder dropped is answered with nothing to send
+    // a frame the encoder dropped is answered as dropped: nothing to send
+    out->dropped = true;
     enc->line->Send(out, enc->closed);
     return;
   }
@@ -744,8 +751,14 @@ static void DecodedFrame(void* outputRef, void* frameRef, OSStatus status,
   if (dec->closed->load()) return;
   Output* out = new Output();
   out->time = time ? *time : 0;
-  if (status != noErr || !image) {
-    out->error = StatusText("VTDecompressionSessionDecodeFrame", status ?: -1);
+  if (status != noErr) {
+    out->error = StatusText("VTDecompressionSessionDecodeFrame", status);
+    dec->line->Send(out, dec->closed);
+    return;
+  }
+  if (!image) {
+    // dropped, with no error: no picture for this one
+    out->dropped = true;
     dec->line->Send(out, dec->closed);
     return;
   }

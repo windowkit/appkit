@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.36.0](https://github.com/windowkit/appkit/compare/v0.35.1...v0.36.0) (2026-12-07)
+
+
+### Features
+
+* H.264 and HEVC coded a frame at a time by VideoToolbox ([#147](https://github.com/windowkit/appkit/issues/147)) ([1f0b371](https://github.com/windowkit/appkit/commit/1f0b371dff3bd14d605cd2fac01eb393763734c5))
+
 ## [0.35.1](https://github.com/windowkit/appkit/compare/v0.35.0...v0.35.1) (2026-12-06)
 
 

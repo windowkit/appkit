@@ -784,6 +784,61 @@ height, duration }` once the item is ready, and again if either moves (`duration
 tagged BT.709 — on a layer and copied into a surface beside it, and holds the two to
 the same colour on screen: 211, 127, 67 and 211, 127, 68 on an M1 Pro.
 
+## Coding video a frame at a time
+
+H.264 and HEVC encoded and decoded one frame at a time by VideoToolbox, for real-time
+video: a WebRTC sender and receiver, which hand a codec a frame and want its bytes back,
+where `createPlayer` plays a whole file. Nothing here needs AppKit, the UI thread or a
+window server, so the verbs work on a worker and in a process with no `NSApplication`.
+VideoToolbox codes on threads of its own. What it codes comes back through a callback in
+the environment that made the codec, which holds that environment's loop open only while
+frames are in flight.
+
+- **`native.videoCodecSupport()`** → `{ encode, decode }`, each a list of
+  `{ codec: 'h264' | 'hevc', profiles, hardware }`, answered synchronously from
+  `VTCopyVideoEncoderList` and `VTIsHardwareDecodeSupported`. H.264 decodes everywhere;
+  HEVC is listed where the machine has it.
+- **`native.createVideoEncoder({ codec, profile, width, height, frameRate, bitRate,
+  maxBitRate, keyFrameInterval, maxSliceBytes, realTime, hardware }, onOutput)`** → `id`.
+  - `profile` is `'constrained-baseline'` (the default), `'baseline'`, `'main'` or
+    `'high'` for H.264, and `'main'` for HEVC.
+  - `hardware` is `'prefer'` (the default), `'require'` or `'deny'`.
+  - `realTime` (the default) turns on low-latency rate control for H.264. Frames are never
+    reordered, and a key frame comes only every `keyFrameInterval` frames (3600 by default)
+    or when asked for.
+  - `maxSliceBytes` holds H.264 slices under a size, for RTP's packetization mode 0, where
+    the encoder honours it.
+  - `onOutput(null, { data, key, time })` is called for each frame. `data` is **Annex-B**,
+    with the parameter sets (SPS and PPS, or VPS, SPS and PPS) in front of every key frame.
+    `time` is the number the frame was handed in with. A frame the encoder let go is
+    answered `{ dropped: true, time }`, and one that failed with `onOutput(error)`. Each
+    frame gets exactly one answer, in the order the frames went in.
+- **`native.videoEncode(id, frame, time, { key })`** → `true` when the frame was taken
+  and its answer will come; `false` when the encoder is closed, and none will. A throw
+  means the frame was refused at the call, and says why.
+  - `frame` is `{ format: 'I420' | 'NV12', width, height, planes, strides }` at the
+    encoder's size, copied before the call returns.
+  - `time` only has to rise.
+  - `key: true` asks for a key frame.
+- **`native.videoEncoderConfigure(id, { bitRate, maxBitRate, frameRate })`** changes the
+  rates; **`native.closeVideoEncoder(id)`** closes it, and nothing more comes back from it.
+- **`native.createVideoDecoder({ codec }, onOutput)`** → `id`.
+  - `onOutput(null, { format: 'I420', width, height, planes, strides, time })` is called
+    for each picture.
+  - `{ dropped: true, time }` answers a frame the decoder let go.
+  - `onOutput(error)` is called where a frame did not decode, which is a receiver's cue to
+    ask for a key frame.
+  - Each frame gets exactly one answer, in order.
+- **`native.videoDecode(id, data, time)`** → `true`, `false` or a throw, as `videoEncode`
+  answers. `data` is one Annex-B access unit, with a picture in it. The decoder makes its format description from the parameter sets it
+  finds, and makes it again when they change, as a new size does. Access unit delimiters
+  are dropped.
+- **`native.closeVideoDecoder(id)`** closes it.
+
+`test/video-codec.js` encodes frames of a red square moving over grey, decodes them again
+at two sizes, and holds every picture's size and both colours to what went in, on the
+main thread and on a worker.
+
 ## Capture: cameras, microphones, the audio out, the screen
 
 The devices a renderer's media capture lists and opens (react-x11's

@@ -1871,6 +1871,7 @@ void InitPlayer(Napi::Env env, Napi::Object exports);
 // src/capture.mm — cameras, microphones, speakers and an audio out on one
 // voice-processing engine, and ScreenCaptureKit's screenshots.
 void InitCapture(Napi::Env env, Napi::Object exports);
+void InitVideoCodec(Napi::Env env, Napi::Object exports);
 void InitSystemAudio(Napi::Env env, Napi::Object exports);
 // src/displaystream.mm — a display or a window as ScreenCaptureKit's stream.
 void InitDisplayStream(Napi::Env env, Napi::Object exports);
@@ -1925,6 +1926,7 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports) {
   InitVideo(env, exports);
   InitPlayer(env, exports);
   InitCapture(env, exports);
+  InitVideoCodec(env, exports);
   InitSystemAudio(env, exports);
   InitDisplayStream(env, exports);
   InitFilterGraph(env, exports);

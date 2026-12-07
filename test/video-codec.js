@@ -157,6 +157,10 @@ function refusals() {
   );
   native.closeVideoEncoder(enc);
   if (native.videoEncode(enc, frame(64, 64, 0), 0) !== false) fail('a closed encoder took a frame');
+  throws(
+    () => native.createVideoEncoder({ codec: 'hevc', width: 64, height: 64, maxSliceBytes: 1100 }, () => {}),
+    'an HEVC slice limit',
+  );
   native.closeVideoEncoder(enc); // twice is nothing
   const dec = native.createVideoDecoder({ codec: 'h264' }, () => fail('an answer to a refused frame'));
   // a slice with no parameter sets ever seen: refused at the call
@@ -166,6 +170,49 @@ function refusals() {
   if (native.videoDecode(dec, new Uint8Array([0, 0, 0, 1, 0x65]), 0) !== false) fail('a closed decoder took a frame');
 }
 
+// maxSliceBytes is a limit held or a throw, never a limit ignored: where an
+// encoder takes it, no slice of a noisy frame is past it
+async function sliceLimit(where) {
+  const limit = 1100;
+  let enc;
+  try {
+    enc = native.createVideoEncoder(
+      { codec: 'h264', width: 320, height: 240, bitRate: 2_000_000, maxSliceBytes: limit },
+      (err, out) => (err ? errors.push(err) : coded.push(out)),
+    );
+  } catch (e) {
+    if (!/maxSliceBytes/.test(e.message)) fail(`${where}: the refusal says`, e.message);
+    console.log(`video-codec: ${where}: maxSliceBytes refused here:`, e.message);
+    return;
+  }
+  const coded = [];
+  const errors = [];
+  for (let i = 0; i < 4; i++) {
+    const f = frame(320, 240, 0);
+    for (let k = 0; k < f.planes[0].length; k++) f.planes[0][k] = (k * 7919 + i * 31) & 255;
+    native.videoEncode(enc, f, i);
+  }
+  const deadline = Date.now() + 5000;
+  while (coded.length < 4 && !errors.length && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  native.closeVideoEncoder(enc);
+  if (coded.length < 4) fail(`${where}: the sliced encoder answered ${coded.length} of 4`);
+  for (const { data } of coded) {
+    let at = -1;
+    for (let i = 0; i + 3 <= data.length; i++) {
+      const start = i + 3 < data.length && !data[i] && !data[i + 1] && !data[i + 2] && data[i + 3] === 1;
+      if (!start && i + 3 < data.length) continue;
+      const end = start ? i : data.length;
+      if (at >= 0 && [1, 5].includes(data[at] & 0x1f) && end - at > limit) {
+        fail(`${where}: a slice of ${end - at} bytes, past the ${limit} the encoder took`);
+      }
+      if (start) at = i + 4;
+      i += start ? 3 : 0;
+    }
+  }
+}
+
 async function run(where) {
   const support = native.videoCodecSupport();
   const has = (dir, c) => support[dir].some((row) => row.codec === c);
@@ -173,6 +220,7 @@ async function run(where) {
     fail(`${where}: no H.264 in`, JSON.stringify(support));
   }
   refusals();
+  await sliceLimit(where);
   // two sizes, so the decoder's format description is made again between them
   await loopback('h264', [
     [320, 240],

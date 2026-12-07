@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.36.1](https://github.com/windowkit/appkit/compare/v0.36.0...v0.36.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* createVideoEncoder refuses maxSliceBytes an encoder does not hold slices to, where it ignored it ([#149](https://github.com/windowkit/appkit/issues/149)) ([ee2cdd6](https://github.com/windowkit/appkit/commit/ee2cdd6d132e1542e8310897c7dbc14cac5e0931))
+
 ## [0.36.0](https://github.com/windowkit/appkit/compare/v0.35.1...v0.36.0) (2026-12-07)
 
 

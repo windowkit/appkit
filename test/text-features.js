@@ -9,7 +9,8 @@
 // `{ tnum: false }`; with nothing to set it answers the font it was given;
 // `createLayout`'s span `letterSpacing` adds its points after every
 // character, the last included, and only on its own span; `fontShapeText`
-// takes the same option and its widths and advances agree with the layout's.
+// takes the same option and its widths and advances agree with the layout's;
+// and a caret in spaced text is after the gap of the letter before it.
 // Exits 0 when every expectation held.
 
 const { native: n } = require('..');
@@ -84,6 +85,37 @@ ok(
   advPlain,
 );
 ok(near(n.fontShapeText(font, 'abc', {}).width, shapedPlain.width), 'no option, no spacing');
+
+// a caret in spaced text is after the spacing of the letter before it, as the
+// spacing is after each letter: CTLineGetOffsetForStringIndex put it in the
+// middle of the gap, and the caret at the end before the last letter's gap,
+// and react-x11 cuts highlight and selection bands at the carets (WPT's
+// css-highlight-api/highlight-text, at letter-spacing: 2px)
+const caretsOf = (spans) => {
+  const layout = n.createLayout({ spans });
+  let units = 0;
+  for (const span of spans) units += span.text.length;
+  return [...Array(units + 1).keys()].map((i) => n.layoutCaret(layout.handle, i).x);
+};
+const plainCarets = caretsOf([{ text: 'abcd', font }]);
+const spacedCarets = caretsOf([{ text: 'abcd', font, letterSpacing: 3 }]);
+ok(
+  spacedCarets.every((x, i) => near(x, plainCarets[i] + 3 * i)),
+  'a caret is after every gap before it',
+  spacedCarets,
+  plainCarets,
+);
+ok(near(spacedCarets[4], width([{ text: 'abcd', font, letterSpacing: 3 }])), 'and the last at the width', spacedCarets[4]);
+const mixedCarets = caretsOf([
+  { text: 'ab', font, letterSpacing: 2 },
+  { text: 'cd', font },
+]);
+ok(
+  mixedCarets.every((x, i) => near(x, plainCarets[i] + 2 * Math.min(i, 2))),
+  'and only the spaced span is spaced',
+  mixedCarets,
+);
+ok(near(caretsOf([{ text: 'abcd', font }])[2], plainCarets[2]), 'unspaced carets are CoreText’s');
 
 if (failed) {
   console.error(`text-features: ${failed} expectation(s) failed`);

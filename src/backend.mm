@@ -6599,9 +6599,15 @@ static Napi::Value CreateLayout(const Napi::CallbackInfo& info) {
         L.width = maxWidth;
       }
       if (bounded && flush > 0) {
-        // as wide as the width now, where it was justified
-        L.x = CTLineGetPenOffsetForFlush(line, flush, maxWidth) -
-              flush * spread;
+        // the room the line's ink leaves, shared by `flush`, and none where
+        // it was justified to the width. Not CTLineGetPenOffsetForFlush,
+        // which hangs whatever CoreText calls trailing white space, the
+        // no-break space among it: a line that ends in one — the end edge
+        // of an inline box, which react-x11 sets as a no-break space as
+        // wide as its padding — was set that much further right, where `lw`
+        // measures it, as CSS does (HangingWhitespaceWidth). For every other
+        // line the two agree, an overflowing one's negative offset included.
+        L.x = flush * (maxWidth - lw) - flush * spread;
       }
       // runs, for selection bands
       CFArrayRef runs = CTLineGetGlyphRuns(line);

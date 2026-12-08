@@ -7342,6 +7342,47 @@ static Napi::Value LayoutIndexAt(const Napi::CallbackInfo& info) {
   return Napi::Number::New(info.Env(), (double)idx);
 }
 
+// Where the caret before `idx` is in a letter-spaced run, from the line's
+// origin before justification: the leading edge of the character's glyph,
+// or past the last glyph's advance at the run's end. CSS adds a letter's
+// spacing after it, so the caret between two letters is after the first
+// one's spacing; CTLineGetOffsetForStringIndex puts it in the middle of the
+// gap, half the spacing short, and the caret at the line's end before the
+// last letter's spacing, which the line's width counts. react-x11 cuts a
+// highlight's and a selection's bands at these offsets, so every band in
+// letter-spaced text was that far left of the letters it was over. Only a
+// left-to-right run with a kern of its own is answered here, at a cluster's
+// first character; the rest is CoreText's offset, `ct`.
+static double SpacedCaretX(const CALLine& L, long idx, double ct) {
+  CFArrayRef runs = CTLineGetGlyphRuns(L.line);
+  const CFIndex n = CFArrayGetCount(runs);
+  std::vector<CGPoint> positions;
+  for (CFIndex ri = 0; ri < n; ri++) {
+    CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, ri);
+    const CFRange range = CTRunGetStringRange(run);
+    if (idx < range.location || idx > range.location + range.length) continue;
+    NSNumber* kern = (__bridge NSNumber*)CFDictionaryGetValue(
+        CTRunGetAttributes(run), kCTKernAttributeName);
+    if (!kern || kern.doubleValue == 0) return ct;
+    if (CTRunGetStatus(run) & kCTRunStatusRightToLeft) return ct;
+    const CFIndex count = CTRunGetGlyphCount(run);
+    if (count <= 0) return ct;
+    std::vector<CFIndex> indices((size_t)count);
+    CTRunGetStringIndices(run, CFRangeMake(0, 0), indices.data());
+    BRunPositions(run, &positions);
+    if (idx < range.location + range.length) {
+      for (CFIndex g = 0; g < count; g++) {
+        if (indices[g] == idx) return positions[g].x;
+      }
+      return ct;
+    }
+    CGSize last;
+    CTRunGetAdvances(run, CFRangeMake(count - 1, 1), &last);
+    return positions[count - 1].x + last.width * BFontScale(BRunFont(run));
+  }
+  return ct;
+}
+
 // layoutCaret(layoutHandle, utf16Index) -> { x, y, height, line }
 // `line` is the line INDEX — the field ntk's caretPosition contract carries
 // and vertical caret movement steps by (lines[pos.line + delta]); without
@@ -7368,8 +7409,9 @@ static Napi::Value LayoutCaret(const Napi::CallbackInfo& info) {
     }
   }
   const CALLine* pick = &layout->lines[li];
-  double x =
-      JustifiedX(*pick, CTLineGetOffsetForStringIndex(pick->line, idx, NULL));
+  double x = JustifiedX(
+      *pick, SpacedCaretX(*pick, idx,
+                          CTLineGetOffsetForStringIndex(pick->line, idx, NULL)));
   r.Set("x", pick->x + x);
   r.Set("y", pick->y);
   r.Set("height", pick->height);

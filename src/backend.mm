@@ -6345,6 +6345,33 @@ static long UnfitClusterRunsOn(CTTypesetterRef ts, NSString* text,
   return std::max(count, end - start);
 }
 
+// Where a line that CoreText broke inside a word should end under CSS's
+// `overflow-wrap: normal` (createLayout's `overflowWrap: 'normal'`), which
+// cuts no word: a line breaks only where a line may break, and a word wider
+// than the line runs on past its end, whole. CoreText breaks such a word
+// between two clusters wherever it reaches the width, as ntk does by
+// default, and UnfitClusterRunsOn keeps only a word whose first cluster
+// does not fit. So where the line CoreText suggests ends somewhere that is
+// no line break opportunity, it ends after the word it cut instead, or
+// before it where something fit ahead of it. A suggestion that ends where a
+// line may break costs a tokenizer lookup.
+static long WholeWordRunsOn(NSString* text, CFStringTokenizerRef* breaks,
+                            long start, long count, long total) {
+  if (!*breaks) {
+    *breaks = CFStringTokenizerCreate(
+        nullptr, (__bridge CFStringRef)text, CFRangeMake(0, total),
+        kCFStringTokenizerUnitLineBreak, nullptr);
+  }
+  if (!*breaks) return count;
+  const long cut = start + count;
+  CFStringTokenizerGoToTokenAtIndex(*breaks, cut);
+  CFRange word = CFStringTokenizerGetCurrentTokenRange(*breaks);
+  if (word.location == kCFNotFound || word.location >= cut) return count;
+  if (word.location > start) return (long)word.location - start;
+  const long end = std::min(total, (long)(word.location + word.length));
+  return std::max(count, end - start);
+}
+
 // A line set to fill `free` more of its width (`justify`): what it leaves
 // shared equally among its word separators, the spaces and no-break spaces
 // before the white space it ends on, which hangs and takes none — CSS Text
@@ -6405,7 +6432,7 @@ static bool JustifyLine(CALLine& L, NSString* text, long start, long end,
 // createLayout({ spans: [{text, font (handle), color:[r,g,b,a]}],
 //                maxWidth?, align: 0 left | 0.5 center | 1 right,
 //                lineHeight?, maxLines?, ellipsis?, rtl?,
-//                keep?, typesetter?, packed?, justify? })
+//                keep?, typesetter?, packed?, justify?, overflowWrap? })
 // -> { handle, width, height,
 //      lines: [{x,y,width,height,baseline,descent,start,end,
 //               runs:[{x,width,start,end,rtl}]}],
@@ -6430,6 +6457,11 @@ static bool JustifyLine(CALLine& L, NSString* text, long start, long end,
 // its hit tests and its drawing are where the wider separators put them.
 // The breaks are the typesetter's at the width: a kept typesetter (`keep`)
 // is broken and spaced again at another, and nothing is shaped.
+//
+// `overflowWrap: 'normal'` keeps a word wider than the line whole, on a
+// line of its own past `maxWidth`, as CSS's `overflow-wrap: normal` and
+// ntk's option of the name do; by default such a word is cut between its
+// clusters (`break-word`), as ntk cuts it.
 static Napi::Value CreateLayout(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
   Napi::Object o = info[0].As<Napi::Object>();
@@ -6446,6 +6478,11 @@ static Napi::Value CreateLayout(const Napi::CallbackInfo& info) {
   bool rtl = BBoolOr(o, "rtl", false);
   bool keep = BBoolOr(o, "keep", false);
   bool packed = BBoolOr(o, "packed", false);
+  // CSS's `overflow-wrap: normal`: a word wider than the line is not cut
+  // (WholeWordRunsOn). Anything else is ntk's default, `break-word`.
+  bool wholeWords = o.Has("overflowWrap") && o.Get("overflowWrap").IsString() &&
+                    o.Get("overflowWrap").As<Napi::String>().Utf8Value() ==
+                        "normal";
   const int justify = (int)BNumOr(o, "justify", 0);
   if (ellipsis && maxLines <= 0) maxLines = 1;
 
@@ -6481,8 +6518,10 @@ static Napi::Value CreateLayout(const Napi::CallbackInfo& info) {
           (long)CTTypesetterSuggestLineBreak(ts, start, breakWidth);
       if (count <= 0) count = 1;
       if (bounded && start + count < total) {
-        count = UnfitClusterRunsOn(ts, as.string, &breaks, start, count, total,
-                                   breakWidth);
+        count = wholeWords
+                    ? WholeWordRunsOn(as.string, &breaks, start, count, total)
+                    : UnfitClusterRunsOn(ts, as.string, &breaks, start, count,
+                                         total, breakWidth);
       }
       bool lastAllowed = maxLines > 0 && lineIndex == maxLines - 1;
       bool more = start + count < total;

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.37.1](https://github.com/windowkit/appkit/compare/v0.37.0...v0.37.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* unsmoothed text is positioned inside a pixel again, as its coverage is, where turning smoothing off set each glyph on a whole pixel ([#160](https://github.com/windowkit/appkit/issues/160)) ([0cb27e8](https://github.com/windowkit/appkit/commit/0cb27e81c5c3912048f4e10dff2d38f5636fdd37))
+
 ## [0.37.0](https://github.com/windowkit/appkit/compare/v0.36.1...v0.37.0) (2026-12-08)
 
 

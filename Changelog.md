@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.37.0](https://github.com/windowkit/appkit/compare/v0.36.1...v0.37.0) (2026-12-08)
+
+
+### Features
+
+* createLayout's overflowWrap 'normal' keeps a word wider than the line whole, as ntk's option of the name and CSS's overflow-wrap: normal do, where CoreText cut it between two clusters ([#157](https://github.com/windowkit/appkit/issues/157)) ([655c983](https://github.com/windowkit/appkit/commit/655c9837a0aa7b760bff1feba628d636a3ca6e0e))
+
+
+### Bug Fixes
+
+* a line that ends in a no-break space is aligned by its width, where CTLineGetPenOffsetForFlush hung the space and set the line that much further right ([#156](https://github.com/windowkit/appkit/issues/156)) ([a2034f7](https://github.com/windowkit/appkit/commit/a2034f741c23e865240865ae8dbe04c814a6463b))
+* drawLayout and ctxDrawGlyphs draw text unsmoothed, as layoutCoverage does, where font smoothing dilated every glyph past its edges ([#155](https://github.com/windowkit/appkit/issues/155)) ([feb57ce](https://github.com/windowkit/appkit/commit/feb57cedc03a99b44bf9500f30bd1e894c22a2b2))
+* layoutCaret puts a caret in letter-spaced text after the spacing of the letter before it, where CoreText put it in the middle of the gap ([#158](https://github.com/windowkit/appkit/issues/158)) ([0b5ebf4](https://github.com/windowkit/appkit/commit/0b5ebf4eda63aae8fc364405badb15eb46ea510e))
+
 ## [0.36.1](https://github.com/windowkit/appkit/compare/v0.36.0...v0.36.1) (2026-12-07)
 
 

@@ -9,7 +9,8 @@
 // a line break or none, and a no-break space it ends on is measured, as CSS
 // measures it;
 // each line of a wrapped paragraph is as wide as its words laid out alone; a
-// line of nothing but spaces is 0 wide; a word too wide for the line breaks
+// line of nothing but spaces is 0 wide; a line ending in a no-break space is
+// aligned by its width, right to left too; a word too wide for the line breaks
 // between its clusters, and runs on whole where not even one fits; flush right still sets each line's
 // ink against the edge; and nothing drawn changes. Exits 0 when every
 // expectation held.
@@ -68,6 +69,25 @@ const right = layoutOf(text, { maxWidth: 120, align: 1 });
 for (const line of right.lines) {
   ok(Math.abs(line.x + line.width - 120) < 0.5, 'flush right sets the ink against the edge', line.x, line.width);
 }
+
+// a no-break space a line ends on is set against the edge too, measured as it
+// is: CTLineGetPenOffsetForFlush hung it with the spaces, and react-x11 draws
+// an inline box's end padding as one, so a right-aligned line with end padding
+// was set a padding further right than its width (WPT's
+// css-view-transitions/inline-with-offset-from-containing-block)
+for (const align of [1, 0.5]) {
+  for (const t of ['ab\u00a0', 'ab\u00a0\u00a0', 'ab\u00a0 ']) {
+    const set = layoutOf(t, { maxWidth: 120, align });
+    const line = set.lines[0];
+    ok(near(line.x, align * (120 - line.width), 0.01), 'a line ending in a no-break space is aligned by its width', align, JSON.stringify(t), line.x, line.width);
+  }
+  for (const t of ['ab', 'ab ', 'ab  ']) {
+    const line = layoutOf(t, { maxWidth: 120, align }).lines[0];
+    ok(near(line.x, align * (120 - bare.width), 0.01), 'and one ending in spaces as before', align, JSON.stringify(t), line.x);
+  }
+}
+const rtlNbsp = layoutOf('\u05e9\u05dc\u05d5\u05dd\u00a0', { maxWidth: 120, align: 1, rtl: true }).lines[0];
+ok(near(rtlNbsp.x + rtlNbsp.width, 120, 0.01), 'right to left, the no-break space stays inside the edge', rtlNbsp.x, rtlNbsp.width);
 
 // --- a word too wide for its line -------------------------------------------------
 // breaks between its clusters where some of it fits, as ntk breaks it. Where not

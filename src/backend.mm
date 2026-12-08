@@ -6696,6 +6696,17 @@ static Napi::Value CreateLayout(const Napi::CallbackInfo& info) {
   return r;
 }
 
+// Text is drawn unsmoothed, as layoutCoverage rasterizes it. Font smoothing
+// is CoreGraphics' stem darkening: it dilates every glyph's edges, which on a
+// 2x bitmap put Ahem's square about a third of a pixel past its sides and
+// two thirds past its top, so a glyph no longer met a box laid out to the
+// same edges, as it does on X11 and in Chrome's reference renderings — the
+// edge pixels of most text reftests. Nothing here draws for an LCD's
+// subpixels, and a smoothed glyph is no truer for a bitmap read back.
+static void BUnsmoothedText(CGContextRef ctx) {
+  CGContextSetShouldSmoothFonts(ctx, false);
+}
+
 // drawLayout(surface, layoutHandle, x, y) — honours the surface CTM and clip.
 static Napi::Value DrawLayout(const Napi::CallbackInfo& info) {
   CALSurface* s = SurfaceFrom(info[0]);
@@ -6705,6 +6716,7 @@ static Napi::Value DrawLayout(const Napi::CallbackInfo& info) {
   double y = info[3].As<Napi::Number>().DoubleValue();
   CGContextRef ctx = s->ctx;
   CGContextSaveGState(ctx);
+  BUnsmoothedText(ctx);
   // The base CTM is y-flipped for canvas semantics; text needs unflipping
   // per glyph run. Standard recipe: flip the text matrix, position each
   // line at its baseline in the flipped space.
@@ -6771,6 +6783,7 @@ static Napi::Value CtxDrawGlyphs(const Napi::CallbackInfo& info) {
   Napi::Array runs = info[1].As<Napi::Array>();
   CGContextRef ctx = s->ctx;
   CGContextSaveGState(ctx);
+  BUnsmoothedText(ctx);
   CGContextSetTextMatrix(ctx, CGAffineTransformMakeScale(1, -1));
   CGContextSetTextDrawingMode(ctx, kCGTextFill);
   std::vector<CGGlyph> glyphStore;

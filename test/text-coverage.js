@@ -15,8 +15,10 @@
 // covering what an opaque one does; a colour glyph comes out as its
 // silhouette; two glyphs on top of each other cover a pixel once; every line
 // is covered; an empty layout covers nothing; anything that is not a layout
-// answers null; and a worker gets the same bytes as the main thread. Exits 0
-// when every expectation held.
+// answers null; drawLayout and ctxDrawGlyphs draw a square glyph whose sides
+// land on whole pixels with nothing past them, as unsmoothed as the coverage;
+// and a worker gets the same bytes as the main thread. Exits 0 when every
+// expectation held.
 
 const { Worker, isMainThread, parentPort } = require('worker_threads');
 const { createHash } = require('crypto');
@@ -277,6 +279,52 @@ ok(
 );
 for (const notALayout of [undefined, null, 42, {}, 'layout']) {
   ok(n.layoutCoverage(notALayout, 2) === null, 'something that is not a layout has coverage', notALayout);
+}
+
+// --- drawn unsmoothed --------------------------------------------------------
+// drawLayout and ctxDrawGlyphs draw a glyph as its outline covers the pixels,
+// as the coverage does: font smoothing dilated every edge, so a square glyph
+// whose sides land on whole pixels inked the pixels either side of them, and
+// no longer met a box laid out to the same edges (WPT's Ahem reftests).
+
+if (isMainThread) {
+  const { buildFace } = require('./build-face');
+  // 'A' is a filled rectangle 50..550 units across: 2..22 px at 40 px an em
+  const face = n.fontFromData(
+    buildFace({ family: 'Appkit Unsmoothed Test', postScriptName: 'AppkitUnsmoothedTest-Regular', advances: [600, 600] }),
+  );
+  const square = n.cgFontWithSize(face.cg, 40);
+  const columns = (draw) => {
+    const s = n.createSurface(60, 60, 1);
+    n.ctxClearRect(s, 0, 0, 60, 60);
+    n.ctxSetFillColor(s, 0, 0, 0, 1);
+    draw(s);
+    const px = n.ctxGetImageData(s, 0, 0, 60, 60);
+    n.releaseSurface(s);
+    const inkOf = (x) => {
+      let a = 0;
+      for (let y = 0; y < 60; y++) a += px[(y * 60 + x) * 4 + 3];
+      return a;
+    };
+    return { before: inkOf(11), first: inkOf(12), last: inkOf(31), after: inkOf(32) };
+  };
+  const checkColumns = (what, c) => {
+    ok(c.first > 0 && c.last > 0, `${what}: the square is not where it was put`, c);
+    ok(c.before === 0, `${what}: the column left of the square is inked`, c.before);
+    ok(c.after === 0, `${what}: the column right of the square is inked`, c.after);
+  };
+  const layout = n.createLayout({ spans: [{ text: 'A', font: square }] });
+  checkColumns('drawLayout', columns((s) => n.drawLayout(s, layout.handle, 10, 10)));
+  const glyph = n.fontShapeText(square, 'A');
+  const glyphs = Uint16Array.from(glyph.runs[0]?.glyphs ?? []);
+  if (glyphs.length) {
+    checkColumns(
+      'ctxDrawGlyphs',
+      columns((s) => n.ctxDrawGlyphs(s, [{ font: square, glyphs, positions: Float64Array.of(10, 40) }])),
+    );
+  } else {
+    fail('fontShapeText answered no glyph for the square', glyph);
+  }
 }
 
 // --- from a worker ----------------------------------------------------------

@@ -6748,8 +6748,16 @@ static Napi::Value CreateLayout(const Napi::CallbackInfo& info) {
 // same edges, as it does on X11 and in Chrome's reference renderings — the
 // edge pixels of most text reftests. Nothing here draws for an LCD's
 // subpixels, and a smoothed glyph is no truer for a bitmap read back.
+//
+// With smoothing off CoreGraphics also stops positioning glyphs inside a
+// pixel: each lands on a whole one, so a line drawn at y = 3.7 drew where
+// one at 4 does, and text came out up to a pixel from its coverage and from
+// where the layout put it. So positioning is turned on and quantizing off,
+// as layoutCoverage has them.
 static void BUnsmoothedText(CGContextRef ctx) {
   CGContextSetShouldSmoothFonts(ctx, false);
+  CGContextSetShouldSubpixelPositionFonts(ctx, true);
+  CGContextSetShouldSubpixelQuantizeFonts(ctx, false);
 }
 
 // drawLayout(surface, layoutHandle, x, y) — honours the surface CTM and clip.

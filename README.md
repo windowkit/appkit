@@ -1124,6 +1124,14 @@ one tree sets its text in the same place on both. Below 1 the same split takes r
 both sides and the glyphs overflow a short box evenly; `0` is a box of no height, as CSS's
 `line-height: 0` is. An absent multiplier is 1.
 
+## Text: words wider than the line
+
+`createLayout` cuts a word wider than `maxWidth` between its clusters, as ntk does by default
+(`overflowWrap: 'break-word'`), and keeps one whose first cluster does not fit whole. With
+`overflowWrap: 'normal'` it cuts no word: a line breaks only where a line may break, and a word
+wider than the line runs on past its end, whole, on a line of its own — CSS's
+`overflow-wrap: normal`, and ntk's option of the name.
+
 ## Text: justified lines
 
 `createLayout`'s `justify` sets lines to fill `maxWidth`: what a line leaves of the width is

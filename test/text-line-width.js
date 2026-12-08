@@ -11,7 +11,8 @@
 // each line of a wrapped paragraph is as wide as its words laid out alone; a
 // line of nothing but spaces is 0 wide; a line ending in a no-break space is
 // aligned by its width, right to left too; a word too wide for the line breaks
-// between its clusters, and runs on whole where not even one fits; flush right still sets each line's
+// between its clusters, and runs on whole where not even one fits, or always
+// with `overflowWrap: 'normal'`; flush right still sets each line's
 // ink against the edge; and nothing drawn changes. Exits 0 when every
 // expectation held.
 
@@ -107,6 +108,21 @@ ok(split.lines.length > 1, 'a word part of which fits still breaks inside it', s
 for (const line of split.lines) {
   ok(line.width <= 40 + 1e-6, 'each piece fits', line.width);
 }
+
+// `overflowWrap: 'normal'` cuts no word, as CSS's `overflow-wrap: normal` and
+// ntk's option of the name: a word wider than the line runs on past its end,
+// whole, wherever its first cluster fits — CoreText cut "target1" in a 30px
+// line after "targ" (WPT's css-anchor-position/position-anchor-001)
+const linesOf = (t, maxWidth, extra = {}) =>
+  layoutOf(t, { maxWidth, ...extra }).lines.map((l) => t.slice(l.start, l.end));
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const whole = { overflowWrap: 'normal' };
+ok(same(linesOf('abcdefghijklmnop', 40, whole), ['abcdefghijklmnop']), 'a word too wide is not cut', linesOf('abcdefghijklmnop', 40, whole));
+ok(same(linesOf('ab abcdefghijklmnop cd', 40, whole), ['ab ', 'abcdefghijklmnop ', 'cd']), 'and goes on a line of its own', linesOf('ab abcdefghijklmnop cd', 40, whole));
+ok(same(linesOf('ab\u00a0abcdefghij cd', 40, whole), ['ab\u00a0abcdefghij ', 'cd']), 'a no-break space joins it to what is before it', linesOf('ab\u00a0abcdefghij cd', 40, whole));
+ok(same(linesOf('ab cd ef gh', 40, whole), linesOf('ab cd ef gh', 40)), 'words that fit break where they did', linesOf('ab cd ef gh', 40, whole));
+ok(same(linesOf('ab cdef', 1, whole), ['ab ', 'cdef']), 'and at a width of 1 it is a word a line', linesOf('ab cdef', 1, whole));
+ok(same(linesOf('abcdefghijklmnop', 40, { overflowWrap: 'break-word' }), linesOf('abcdefghijklmnop', 40)), "'break-word' is the default");
 
 // --- drawn -------------------------------------------------------------------------
 

@@ -6345,6 +6345,33 @@ static long UnfitClusterRunsOn(CTTypesetterRef ts, NSString* text,
   return std::max(count, end - start);
 }
 
+// Where a line that CoreText broke inside a word should end under CSS's
+// `overflow-wrap: normal` (createLayout's `overflowWrap: 'normal'`), which
+// cuts no word: a line breaks only where a line may break, and a word wider
+// than the line runs on past its end, whole. CoreText breaks such a word
+// between two clusters wherever it reaches the width, as ntk does by
+// default, and UnfitClusterRunsOn keeps only a word whose first cluster
+// does not fit. So where the line CoreText suggests ends somewhere that is
+// no line break opportunity, it ends after the word it cut instead, or
+// before it where something fit ahead of it. A suggestion that ends where a
+// line may break costs a tokenizer lookup.
+static long WholeWordRunsOn(NSString* text, CFStringTokenizerRef* breaks,
+                            long start, long count, long total) {
+  if (!*breaks) {
+    *breaks = CFStringTokenizerCreate(
+        nullptr, (__bridge CFStringRef)text, CFRangeMake(0, total),
+        kCFStringTokenizerUnitLineBreak, nullptr);
+  }
+  if (!*breaks) return count;
+  const long cut = start + count;
+  CFStringTokenizerGoToTokenAtIndex(*breaks, cut);
+  CFRange word = CFStringTokenizerGetCurrentTokenRange(*breaks);
+  if (word.location == kCFNotFound || word.location >= cut) return count;
+  if (word.location > start) return (long)word.location - start;
+  const long end = std::min(total, (long)(word.location + word.length));
+  return std::max(count, end - start);
+}
+
 // A line set to fill `free` more of its width (`justify`): what it leaves
 // shared equally among its word separators, the spaces and no-break spaces
 // before the white space it ends on, which hangs and takes none — CSS Text
@@ -6405,7 +6432,7 @@ static bool JustifyLine(CALLine& L, NSString* text, long start, long end,
 // createLayout({ spans: [{text, font (handle), color:[r,g,b,a]}],
 //                maxWidth?, align: 0 left | 0.5 center | 1 right,
 //                lineHeight?, maxLines?, ellipsis?, rtl?,
-//                keep?, typesetter?, packed?, justify? })
+//                keep?, typesetter?, packed?, justify?, overflowWrap? })
 // -> { handle, width, height,
 //      lines: [{x,y,width,height,baseline,descent,start,end,
 //               runs:[{x,width,start,end,rtl}]}],
@@ -6430,6 +6457,11 @@ static bool JustifyLine(CALLine& L, NSString* text, long start, long end,
 // its hit tests and its drawing are where the wider separators put them.
 // The breaks are the typesetter's at the width: a kept typesetter (`keep`)
 // is broken and spaced again at another, and nothing is shaped.
+//
+// `overflowWrap: 'normal'` keeps a word wider than the line whole, on a
+// line of its own past `maxWidth`, as CSS's `overflow-wrap: normal` and
+// ntk's option of the name do; by default such a word is cut between its
+// clusters (`break-word`), as ntk cuts it.
 static Napi::Value CreateLayout(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
   Napi::Object o = info[0].As<Napi::Object>();
@@ -6446,6 +6478,11 @@ static Napi::Value CreateLayout(const Napi::CallbackInfo& info) {
   bool rtl = BBoolOr(o, "rtl", false);
   bool keep = BBoolOr(o, "keep", false);
   bool packed = BBoolOr(o, "packed", false);
+  // CSS's `overflow-wrap: normal`: a word wider than the line is not cut
+  // (WholeWordRunsOn). Anything else is ntk's default, `break-word`.
+  bool wholeWords = o.Has("overflowWrap") && o.Get("overflowWrap").IsString() &&
+                    o.Get("overflowWrap").As<Napi::String>().Utf8Value() ==
+                        "normal";
   const int justify = (int)BNumOr(o, "justify", 0);
   if (ellipsis && maxLines <= 0) maxLines = 1;
 
@@ -6481,8 +6518,10 @@ static Napi::Value CreateLayout(const Napi::CallbackInfo& info) {
           (long)CTTypesetterSuggestLineBreak(ts, start, breakWidth);
       if (count <= 0) count = 1;
       if (bounded && start + count < total) {
-        count = UnfitClusterRunsOn(ts, as.string, &breaks, start, count, total,
-                                   breakWidth);
+        count = wholeWords
+                    ? WholeWordRunsOn(as.string, &breaks, start, count, total)
+                    : UnfitClusterRunsOn(ts, as.string, &breaks, start, count,
+                                         total, breakWidth);
       }
       bool lastAllowed = maxLines > 0 && lineIndex == maxLines - 1;
       bool more = start + count < total;
@@ -6702,6 +6741,17 @@ static Napi::Value CreateLayout(const Napi::CallbackInfo& info) {
   return r;
 }
 
+// Text is drawn unsmoothed, as layoutCoverage rasterizes it. Font smoothing
+// is CoreGraphics' stem darkening: it dilates every glyph's edges, which on a
+// 2x bitmap put Ahem's square about a third of a pixel past its sides and
+// two thirds past its top, so a glyph no longer met a box laid out to the
+// same edges, as it does on X11 and in Chrome's reference renderings — the
+// edge pixels of most text reftests. Nothing here draws for an LCD's
+// subpixels, and a smoothed glyph is no truer for a bitmap read back.
+static void BUnsmoothedText(CGContextRef ctx) {
+  CGContextSetShouldSmoothFonts(ctx, false);
+}
+
 // drawLayout(surface, layoutHandle, x, y) — honours the surface CTM and clip.
 static Napi::Value DrawLayout(const Napi::CallbackInfo& info) {
   CALSurface* s = SurfaceFrom(info[0]);
@@ -6711,6 +6761,7 @@ static Napi::Value DrawLayout(const Napi::CallbackInfo& info) {
   double y = info[3].As<Napi::Number>().DoubleValue();
   CGContextRef ctx = s->ctx;
   CGContextSaveGState(ctx);
+  BUnsmoothedText(ctx);
   // The base CTM is y-flipped for canvas semantics; text needs unflipping
   // per glyph run. Standard recipe: flip the text matrix, position each
   // line at its baseline in the flipped space.
@@ -6777,6 +6828,7 @@ static Napi::Value CtxDrawGlyphs(const Napi::CallbackInfo& info) {
   Napi::Array runs = info[1].As<Napi::Array>();
   CGContextRef ctx = s->ctx;
   CGContextSaveGState(ctx);
+  BUnsmoothedText(ctx);
   CGContextSetTextMatrix(ctx, CGAffineTransformMakeScale(1, -1));
   CGContextSetTextDrawingMode(ctx, kCGTextFill);
   std::vector<CGGlyph> glyphStore;
@@ -7348,6 +7400,47 @@ static Napi::Value LayoutIndexAt(const Napi::CallbackInfo& info) {
   return Napi::Number::New(info.Env(), (double)idx);
 }
 
+// Where the caret before `idx` is in a letter-spaced run, from the line's
+// origin before justification: the leading edge of the character's glyph,
+// or past the last glyph's advance at the run's end. CSS adds a letter's
+// spacing after it, so the caret between two letters is after the first
+// one's spacing; CTLineGetOffsetForStringIndex puts it in the middle of the
+// gap, half the spacing short, and the caret at the line's end before the
+// last letter's spacing, which the line's width counts. react-x11 cuts a
+// highlight's and a selection's bands at these offsets, so every band in
+// letter-spaced text was that far left of the letters it was over. Only a
+// left-to-right run with a kern of its own is answered here, at a cluster's
+// first character; the rest is CoreText's offset, `ct`.
+static double SpacedCaretX(const CALLine& L, long idx, double ct) {
+  CFArrayRef runs = CTLineGetGlyphRuns(L.line);
+  const CFIndex n = CFArrayGetCount(runs);
+  std::vector<CGPoint> positions;
+  for (CFIndex ri = 0; ri < n; ri++) {
+    CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, ri);
+    const CFRange range = CTRunGetStringRange(run);
+    if (idx < range.location || idx > range.location + range.length) continue;
+    NSNumber* kern = (__bridge NSNumber*)CFDictionaryGetValue(
+        CTRunGetAttributes(run), kCTKernAttributeName);
+    if (!kern || kern.doubleValue == 0) return ct;
+    if (CTRunGetStatus(run) & kCTRunStatusRightToLeft) return ct;
+    const CFIndex count = CTRunGetGlyphCount(run);
+    if (count <= 0) return ct;
+    std::vector<CFIndex> indices((size_t)count);
+    CTRunGetStringIndices(run, CFRangeMake(0, 0), indices.data());
+    BRunPositions(run, &positions);
+    if (idx < range.location + range.length) {
+      for (CFIndex g = 0; g < count; g++) {
+        if (indices[g] == idx) return positions[g].x;
+      }
+      return ct;
+    }
+    CGSize last;
+    CTRunGetAdvances(run, CFRangeMake(count - 1, 1), &last);
+    return positions[count - 1].x + last.width * BFontScale(BRunFont(run));
+  }
+  return ct;
+}
+
 // layoutCaret(layoutHandle, utf16Index) -> { x, y, height, line }
 // `line` is the line INDEX — the field ntk's caretPosition contract carries
 // and vertical caret movement steps by (lines[pos.line + delta]); without
@@ -7374,8 +7467,9 @@ static Napi::Value LayoutCaret(const Napi::CallbackInfo& info) {
     }
   }
   const CALLine* pick = &layout->lines[li];
-  double x =
-      JustifiedX(*pick, CTLineGetOffsetForStringIndex(pick->line, idx, NULL));
+  double x = JustifiedX(
+      *pick, SpacedCaretX(*pick, idx,
+                          CTLineGetOffsetForStringIndex(pick->line, idx, NULL)));
   r.Set("x", pick->x + x);
   r.Set("y", pick->y);
   r.Set("height", pick->height);

@@ -16,7 +16,8 @@
 // silhouette; two glyphs on top of each other cover a pixel once; every line
 // is covered; an empty layout covers nothing; anything that is not a layout
 // answers null; drawLayout and ctxDrawGlyphs draw a square glyph whose sides
-// land on whole pixels with nothing past them, as unsmoothed as the coverage;
+// land on whole pixels with nothing past them, as unsmoothed as the coverage,
+// and text drawn a fraction of a pixel down is its coverage moved as far;
 // and a worker gets the same bytes as the main thread. Exits 0 when every
 // expectation held.
 
@@ -324,6 +325,42 @@ if (isMainThread) {
     );
   } else {
     fail('fontShapeText answered no glyph for the square', glyph);
+  }
+
+  // and where it is put, inside a pixel: with smoothing off CoreGraphics set
+  // each glyph on a whole pixel, so text drawn at y = 3.7 drew where text at
+  // 4 does, up to a pixel from its coverage and from its layout
+  const words = n.createLayout({ spans: [{ text: 'Hamburg 12', font: font(24, ['Helvetica']) }] });
+  const cov = n.layoutCoverage(words.handle, PAD);
+  const centre = (w, h, alpha) => {
+    let sum = 0;
+    let sx = 0;
+    let sy = 0;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const a = alpha(x, y);
+        sum += a;
+        sx += a * x;
+        sy += a * y;
+      }
+    }
+    return { x: sx / sum, y: sy / sum };
+  };
+  const covered = centre(cov.width, cov.height, (x, y) => cov.data[y * cov.width + x]);
+  for (const dy of [0, 0.25, 0.5, 0.7]) {
+    const s = n.createSurface(cov.width, cov.height + 2, 1);
+    n.ctxClearRect(s, 0, 0, cov.width, cov.height + 2);
+    n.ctxSetFillColor(s, 0, 0, 0, 1);
+    n.drawLayout(s, words.handle, PAD, PAD + dy);
+    const px = n.ctxGetImageData(s, 0, 0, cov.width, cov.height + 2);
+    n.releaseSurface(s);
+    const drawn = centre(cov.width, cov.height + 2, (x, y) => px[(y * cov.width + x) * 4 + 3]);
+    ok(
+      Math.abs(drawn.x - covered.x) < 0.1 && Math.abs(drawn.y - dy - covered.y) < 0.1,
+      `drawn ${dy} px down, the ink is not its coverage's moved as far`,
+      drawn,
+      covered,
+    );
   }
 }
 

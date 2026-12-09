@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.38.0](https://github.com/windowkit/appkit/compare/v0.37.1...v0.38.0) (2026-12-09)
+
+
+### Features
+
+* ctxDrawList runs a whole 2D command list in one call ([#162](https://github.com/windowkit/appkit/issues/162)) ([8ba103e](https://github.com/windowkit/appkit/commit/8ba103e7db86897eee8b851210ab28527f283347))
+
 ## [0.37.1](https://github.com/windowkit/appkit/compare/v0.37.0...v0.37.1) (2026-12-08)
 
 

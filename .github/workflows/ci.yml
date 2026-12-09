@@ -250,6 +250,8 @@ jobs:
         run: node test/popup-menu.js
       - name: Surface blits and blend modes
         run: node test/surface-blit.js
+      - name: A 2D command list draws the same pixels as the per-call verbs
+        run: node test/draw-list.js
       - name: An SVG filter graph run by Metal, against the reference's numbers
         run: node test/filter-graph.js
       - name: An IOSurface on a layer is colour-managed as a CGImage and a layer colour are

@@ -702,6 +702,108 @@ native.ctxSetImageSmoothing(win, 'low');
 native.ctxRestore(win);
 ```
 
+## Surfaces: draw lists
+
+**`native.ctxDrawList(surface, list)`** runs a whole 2D command list in one call and
+answers how many commands it ran. `list` is a `Float64Array`: an opcode, then its
+operands, then the next opcode. It is for a page that draws thousands of small shapes,
+such as a chart's scatter of translucent circles, where each point is otherwise a dozen
+calls into native. Each command makes the same CoreGraphics calls as the per-call verb
+with the same meaning, so a list and the same verbs called one by one draw identical
+pixels (`test/draw-list.js` checks this byte for byte). Gradients, shadows, images, text
+and everything else stay per-call verbs, and you can mix them with lists freely: a list
+leaves the context in the state the same verbs would.
+
+The run stops at an opcode it does not know, a fractional one, or one whose operands run
+past the end of the list. The commands before it have already drawn, and the answer is
+how many there were, so a caller can tell a short run from a whole one. Anything other
+than a `Float64Array` throws.
+
+| op | command | operands | per-call verb it matches |
+| -: | --- | --- | --- |
+| 0 | SAVE | | `ctxSave` |
+| 1 | RESTORE | | `ctxRestore` |
+| 2 | SET_TRANSFORM | a b c d e f | sets the CTM to this matrix over the surface's base one; see below |
+| 3 | TRANSFORM | a b c d e f | `ctxTransform` |
+| 4 | BEGIN_PATH | | `ctxBeginPath` |
+| 5 | MOVE_TO | x y | `ctxMoveTo` |
+| 6 | LINE_TO | x y | `ctxLineTo` (a moveTo on an empty path) |
+| 7 | QUAD_TO | cx cy x y | `ctxQuadTo` |
+| 8 | CURVE_TO | c1x c1y c2x c2y x y | `ctxCurveTo` |
+| 9 | CLOSE_PATH | | `ctxClosePath` |
+| 10 | RECT | x y w h | `ctxRect` |
+| 11 | ELLIPSE | x y rx ry rotation start end ccw | see below |
+| 12 | FILL | rule (0 nonzero, 1 evenodd) | `ctxFill` |
+| 13 | STROKE | | `ctxStroke` |
+| 14 | CLIP | rule (0 nonzero, 1 evenodd) | `ctxClip` |
+| 15 | FILL_COLOR | r g b a | `ctxSetFillColor` |
+| 16 | STROKE_COLOR | r g b a | `ctxSetStrokeColor` |
+| 17 | LINE_WIDTH | w | `ctxSetLineWidth` |
+| 18 | LINE_CAP | 0 butt, 1 round, 2 square | `ctxSetLineCap` |
+| 19 | LINE_JOIN | 0 miter, 1 round, 2 bevel | `ctxSetLineJoin` |
+| 20 | MITER_LIMIT | m | none; `CGContextSetMiterLimit` |
+| 21 | LINE_DASH | count offset d1 … dcount | `ctxSetLineDash` (count 0 is solid) |
+| 22 | GLOBAL_ALPHA | a | `ctxSetGlobalAlpha` |
+| 23 | BLEND_MODE | index, below | `ctxSetBlendMode` |
+| 24 | FILL_RECT | x y w h | `ctxFillRect` |
+| 25 | STROKE_RECT | x y w h | `ctxStrokeRect` |
+| 26 | CLEAR_RECT | x y w h | `ctxClearRect` |
+
+Details:
+
+- **Colours** are straight (not premultiplied) sRGB components from 0 to 1, as
+  `ctxSetFillColor` and `ctxSetStrokeColor` take them.
+- **FILL, STROKE and CLIP keep the path**, as the verbs and canvas do, so `fill` then
+  `stroke` of one path needs no second copy of it. BEGIN_PATH is what empties it.
+- **SET_TRANSFORM** sets the CTM to `m × base`. `base` is the matrix `createSurface`
+  leaves: top-left origin, y down, in device pixels. It does **not** include the
+  surface's `scale`, so a caller drawing in points at a backing scale of 2 sends
+  `SET_TRANSFORM 2 0 0 2 0 0` as its identity.
+- **ELLIPSE** follows the verbs it stands in for:
+  - When `rx == ry` and `rotation == 0`, it is `ctxArc(x, y, rx, start, end, ccw)`:
+    `CGContextAddArc`, with a line from the current point to the arc's start. Encode
+    canvas's `arc()` as `ELLIPSE x y r r 0 start end ccw`.
+  - When `rotation == 0` and the sweep is a whole turn or more, it is
+    `ctxEllipse(x, y, rx, ry)`: `CGContextAddEllipseInRect`, which starts a new subpath.
+  - Otherwise it is canvas's `ellipse()`: a unit-circle arc under
+    `translate(x, y) · rotate(rotation) · scale(rx, ry)`, joined to the current point
+    by a line.
+- **BLEND_MODE** indices are canvas's `globalCompositeOperation` names in the
+  specification's order, then the three CoreGraphics extras `ctxSetBlendMode` also
+  accepts: 0 source-over, 1 source-in, 2 source-out, 3 source-atop, 4 destination-over,
+  5 destination-in, 6 destination-out, 7 destination-atop, 8 lighter, 9 copy, 10 xor,
+  11 multiply, 12 screen, 13 overlay, 14 darken, 15 lighten, 16 color-dodge,
+  17 color-burn, 18 hard-light, 19 soft-light, 20 difference, 21 exclusion, 22 hue,
+  23 saturation, 24 color, 25 luminosity, 26 clear, 27 plus-lighter, 28 plus-darker.
+  An index outside the list leaves the mode alone and the run continues, as an unknown
+  name does with `ctxSetBlendMode`.
+- **LINE_CAP and LINE_JOIN** treat any value other than 1 or 2 as 0, as the verbs treat
+  a name they do not know.
+
+```js
+// 2000 translucent points, each filled and stroked: one call
+const PER = 5 + 5 + 1 + 9 + 2 + 1;
+const list = new Float64Array(7 + 2 + points.length * PER);
+let i = 0;
+list.set([2, 2, 0, 0, 2, 0, 0, 17, 1], i); i += 9;        // scale 2, line width 1
+for (const p of points) {
+  list.set([15, ...p.fill, 16, ...p.stroke, 4,
+            11, p.x, p.y, p.r, p.r, 0, 0, 2 * Math.PI, 0,
+            12, 0, 13], i);
+  i += PER;
+}
+native.ctxDrawList(win, list.subarray(0, i));             // -> 2 + 6 * points.length
+```
+
+What it saves is the cost of crossing from JavaScript into native for each call, not
+CoreGraphics' own work. `node bench/draw-list.js` draws 3000 translucent circles, each
+filled and stroked, on an 800x400 surface at scale 2, alternating between the list and
+the per-call verbs. On an M5 Pro over 60 rounds, the list (including encoding it) takes a
+median of 25.0 ms and the verbs 25.9 ms. With the points moved off the surface, so that
+nothing is rasterised, it is 6.0 ms against 6.6 ms. That is about 50 ns for each of the
+18,000 calls it replaces. The bigger saving is in a caller that does its own JavaScript
+work around every verb and can encode straight into the list instead.
+
 ## Video surfaces
 
 A frame a decoder hands over as bytes — ffmpeg over a pipe, a WASM decoder, an addon —

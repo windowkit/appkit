@@ -4578,6 +4578,221 @@ static Napi::Value CtxFillRects(const Napi::CallbackInfo& info) {
   return info.Env().Undefined();
 }
 
+// ctxDrawList(surface, list: Float64Array) -> number — a whole 2D command
+// list in one call: an opcode, then its operands, then the next opcode. Each
+// command makes the CoreGraphics calls the per-call verb of the same meaning
+// makes, so a list and the same verbs one by one draw the same pixels; what
+// a list saves is the crossing per verb, a dozen of them for each translucent
+// circle of a chart's scatter. Answers how many commands it ran: it stops at
+// an opcode it does not know, or one whose operands run past the end, so a
+// short answer says where. The table is the README's.
+enum : int {
+  DL_SAVE = 0, DL_RESTORE, DL_SET_TRANSFORM, DL_TRANSFORM,
+  DL_BEGIN_PATH, DL_MOVE_TO, DL_LINE_TO, DL_QUAD_TO, DL_CURVE_TO,
+  DL_CLOSE_PATH, DL_RECT, DL_ELLIPSE,
+  DL_FILL, DL_STROKE, DL_CLIP,
+  DL_FILL_COLOR, DL_STROKE_COLOR,
+  DL_LINE_WIDTH, DL_LINE_CAP, DL_LINE_JOIN, DL_MITER_LIMIT, DL_LINE_DASH,
+  DL_GLOBAL_ALPHA, DL_BLEND_MODE,
+  DL_FILL_RECT, DL_STROKE_RECT, DL_CLEAR_RECT,
+};
+
+// BLEND_MODE's operand: canvas's globalCompositeOperation names in the
+// order the spec lists them, then CoreGraphics' own three that
+// ctxSetBlendMode also takes.
+static const CGBlendMode kDrawListBlend[] = {
+    kCGBlendModeNormal,          // 0 source-over
+    kCGBlendModeSourceIn,        // 1 source-in
+    kCGBlendModeSourceOut,       // 2 source-out
+    kCGBlendModeSourceAtop,      // 3 source-atop
+    kCGBlendModeDestinationOver, // 4 destination-over
+    kCGBlendModeDestinationIn,   // 5 destination-in
+    kCGBlendModeDestinationOut,  // 6 destination-out
+    kCGBlendModeDestinationAtop, // 7 destination-atop
+    kCGBlendModePlusLighter,     // 8 lighter
+    kCGBlendModeCopy,            // 9 copy
+    kCGBlendModeXOR,             // 10 xor
+    kCGBlendModeMultiply,        // 11 multiply
+    kCGBlendModeScreen,          // 12 screen
+    kCGBlendModeOverlay,         // 13 overlay
+    kCGBlendModeDarken,          // 14 darken
+    kCGBlendModeLighten,         // 15 lighten
+    kCGBlendModeColorDodge,      // 16 color-dodge
+    kCGBlendModeColorBurn,       // 17 color-burn
+    kCGBlendModeHardLight,       // 18 hard-light
+    kCGBlendModeSoftLight,       // 19 soft-light
+    kCGBlendModeDifference,      // 20 difference
+    kCGBlendModeExclusion,       // 21 exclusion
+    kCGBlendModeHue,             // 22 hue
+    kCGBlendModeSaturation,      // 23 saturation
+    kCGBlendModeColor,           // 24 color
+    kCGBlendModeLuminosity,      // 25 luminosity
+    kCGBlendModeClear,           // 26 clear
+    kCGBlendModePlusLighter,     // 27 plus-lighter
+    kCGBlendModePlusDarker,      // 28 plus-darker
+};
+
+static Napi::Value CtxDrawList(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  CALSurface* s = SurfaceFrom(info[0]);
+  if (!s) return env.Undefined();
+  if (!info[1].IsTypedArray() ||
+      info[1].As<Napi::TypedArray>().TypedArrayType() != napi_float64_array) {
+    Napi::TypeError::New(env, "ctxDrawList: expected a Float64Array")
+        .ThrowAsJavaScriptException();
+    return env.Undefined();
+  }
+  Napi::Float64Array list = info[1].As<Napi::Float64Array>();
+  const double* v = list.Data();
+  const size_t n = list.ElementLength();
+  CGContextRef ctx = s->ctx;
+  // the CTM createSurface leaves (top-left origin, y down): SET_TRANSFORM's
+  // identity
+  const CGAffineTransform base =
+      CGAffineTransformMake(1, 0, 0, -1, 0, (CGFloat)s->height);
+  // operand counts, by opcode; LINE_DASH's is 2 plus its count
+  static const uint8_t kArgs[] = {0, 0, 6, 6, 0, 2, 2, 4, 6, 0, 4, 8, 1, 0,
+                                  1, 4, 4, 1, 1, 1, 1, 2, 1, 1, 4, 4, 4};
+  const int kOps = (int)(sizeof(kArgs) / sizeof(kArgs[0]));
+  std::vector<CGFloat> dash;
+  double ran = 0;
+  size_t i = 0;
+  while (i < n) {
+    const double opv = v[i];
+    if (!(opv >= 0 && opv < kOps) || opv != (double)(int)opv) break;
+    const int op = (int)opv;
+    size_t argc = kArgs[op];
+    if (i + 1 + argc > n) break;
+    const double* a = v + i + 1;
+    if (op == DL_LINE_DASH) {
+      const double cnt = a[0];
+      if (!(cnt >= 0) || cnt != std::floor(cnt) || cnt > (double)(n - i - 3))
+        break;
+      argc += (size_t)cnt;
+    }
+    switch (op) {
+      case DL_SAVE: CGContextSaveGState(ctx); break;
+      case DL_RESTORE: CGContextRestoreGState(ctx); break;
+      case DL_SET_TRANSFORM: {
+        // the delta that takes the current CTM to m on top of the base one
+        CGAffineTransform m =
+            CGAffineTransformMake(a[0], a[1], a[2], a[3], a[4], a[5]);
+        CGAffineTransform t = CGAffineTransformConcat(
+            CGAffineTransformConcat(m, base),
+            CGAffineTransformInvert(CGContextGetCTM(ctx)));
+        CGContextConcatCTM(ctx, t);
+        break;
+      }
+      case DL_TRANSFORM:
+        CGContextConcatCTM(
+            ctx, CGAffineTransformMake(a[0], a[1], a[2], a[3], a[4], a[5]));
+        break;
+      case DL_BEGIN_PATH: CGContextBeginPath(ctx); break;
+      case DL_MOVE_TO: CGContextMoveToPoint(ctx, a[0], a[1]); break;
+      case DL_LINE_TO:
+        // ctxLineTo: on an empty path, canvas's lineTo is a moveTo
+        if (CGContextIsPathEmpty(ctx)) CGContextMoveToPoint(ctx, a[0], a[1]);
+        else CGContextAddLineToPoint(ctx, a[0], a[1]);
+        break;
+      case DL_QUAD_TO:
+        CGContextAddQuadCurveToPoint(ctx, a[0], a[1], a[2], a[3]);
+        break;
+      case DL_CURVE_TO:
+        CGContextAddCurveToPoint(ctx, a[0], a[1], a[2], a[3], a[4], a[5]);
+        break;
+      case DL_CLOSE_PATH: CGContextClosePath(ctx); break;
+      case DL_RECT:
+        CGContextAddRect(ctx, CGRectMake(a[0], a[1], a[2], a[3]));
+        break;
+      case DL_ELLIPSE: {
+        const double x = a[0], y = a[1], rx = a[2], ry = a[3], rot = a[4];
+        const double start = a[5], end = a[6];
+        const int ccw = a[7] != 0 ? 1 : 0;
+        if (rx == ry && rot == 0) {
+          // a circle's arc: ctxArc's CGContextAddArc, flag straight across
+          CGContextAddArc(ctx, x, y, rx, start, end, ccw);
+        } else if (rot == 0 && std::fabs(end - start) >= 2 * M_PI) {
+          // a whole unturned ellipse: ctxEllipse's
+          CGContextAddEllipseInRect(
+              ctx, CGRectMake(x - rx, y - ry, rx * 2, ry * 2));
+        } else {
+          // canvas's ellipse(): a unit arc through the ellipse's own matrix.
+          // The path is not graphics state, so it keeps the points added
+          // under the matrix; the line width and the rest come back.
+          CGContextSaveGState(ctx);
+          CGContextTranslateCTM(ctx, x, y);
+          CGContextRotateCTM(ctx, rot);
+          CGContextScaleCTM(ctx, rx, ry);
+          CGContextAddArc(ctx, 0, 0, 1, start, end, ccw);
+          CGContextRestoreGState(ctx);
+        }
+        break;
+      }
+      case DL_FILL:
+        KeepPathAround(ctx, ^{
+          if (a[0] != 0) CGContextEOFillPath(ctx);
+          else CGContextFillPath(ctx);
+        });
+        break;
+      case DL_STROKE:
+        KeepPathAround(ctx, ^{ CGContextStrokePath(ctx); });
+        break;
+      case DL_CLIP:
+        KeepPathAround(ctx, ^{
+          if (a[0] != 0) CGContextEOClip(ctx);
+          else CGContextClip(ctx);
+        });
+        break;
+      case DL_FILL_COLOR:
+        CGContextSetRGBFillColor(ctx, a[0], a[1], a[2], a[3]);
+        break;
+      case DL_STROKE_COLOR:
+        CGContextSetRGBStrokeColor(ctx, a[0], a[1], a[2], a[3]);
+        break;
+      case DL_LINE_WIDTH: CGContextSetLineWidth(ctx, a[0]); break;
+      case DL_LINE_CAP:
+        CGContextSetLineCap(ctx, a[0] == 1   ? kCGLineCapRound
+                                 : a[0] == 2 ? kCGLineCapSquare
+                                             : kCGLineCapButt);
+        break;
+      case DL_LINE_JOIN:
+        CGContextSetLineJoin(ctx, a[0] == 1   ? kCGLineJoinRound
+                                  : a[0] == 2 ? kCGLineJoinBevel
+                                              : kCGLineJoinMiter);
+        break;
+      case DL_MITER_LIMIT: CGContextSetMiterLimit(ctx, a[0]); break;
+      case DL_LINE_DASH: {
+        const size_t cnt = (size_t)a[0];
+        dash.assign(a + 2, a + 2 + cnt);
+        CGContextSetLineDash(ctx, a[1], cnt ? dash.data() : NULL, cnt);
+        break;
+      }
+      case DL_GLOBAL_ALPHA: CGContextSetAlpha(ctx, a[0]); break;
+      case DL_BLEND_MODE: {
+        // an index the table has not got is left alone, as ctxSetBlendMode
+        // leaves a name it does not know
+        const double b = a[0];
+        if (b >= 0 && b < (double)(sizeof(kDrawListBlend) / sizeof(kDrawListBlend[0])) &&
+            b == (double)(int)b)
+          CGContextSetBlendMode(ctx, kDrawListBlend[(int)b]);
+        break;
+      }
+      case DL_FILL_RECT:
+        CGContextFillRect(ctx, CGRectMake(a[0], a[1], a[2], a[3]));
+        break;
+      case DL_STROKE_RECT:
+        CGContextStrokeRect(ctx, CGRectMake(a[0], a[1], a[2], a[3]));
+        break;
+      case DL_CLEAR_RECT:
+        CGContextClearRect(ctx, CGRectMake(a[0], a[1], a[2], a[3]));
+        break;
+    }
+    i += 1 + argc;
+    ran++;
+  }
+  return Napi::Number::New(env, ran);
+}
+
 // A gradient's stops, flat as [offset, r, g, b, a, ...] with each offset in
 // [0, 1], in sRGB: what fillLinearGradient and fillRadialGradient draw.
 static CGGradientRef GradientOfStops(Napi::Array stopsArr) {
@@ -8642,6 +8857,7 @@ void InitBackend(Napi::Env env, Napi::Object exports) {
   BFN("ctxStrokeRect", CtxStrokeRect);
   BFN("ctxClearRect", CtxClearRect);
   BFN("ctxFillRects", CtxFillRects);
+  BFN("ctxDrawList", CtxDrawList);
   BFN("ctxFillLinearGradient", CtxFillLinearGradient);
   BFN("ctxFillRadialGradient", CtxFillRadialGradient);
   BFN("ctxDrawSurface", CtxDrawSurface);

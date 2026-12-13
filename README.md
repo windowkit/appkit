@@ -875,6 +875,13 @@ own, and the frame showing drawable into a surface when something is drawn over 
   calling thread, as a display link would, so a worker's renderer copies without a hop.
 - **`native.releasePlayer(id)`** — stopped, and everything it holds let go; its events
   stop.
+- **`native.playerCanPlayType(type)`** → `boolean`: whether a player plays what a MIME
+  type names, its `codecs` parameter counted, as a page's `canPlayType` asks before it
+  picks a `<source>`: `+[AVURLAsset isPlayableExtendedMIMEType:]`, after the supplemental
+  decoders a player registers, so VP9 in an MP4 answers as it plays. `video/mp4` alone is
+  true, and `video/mp4; codecs="av01.…"` is true only on a Mac with an AV1 decoder (an M3
+  or later): a page that offers AV1 first and H.264 after is played the H.264 elsewhere.
+  Synchronous, and on any thread.
 
 Its events go through `setBackendEventCallback`, by `id`: `player-metadata { width,
 height, duration }` once the item is ready, and again if either moves (`duration` is

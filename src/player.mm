@@ -15,6 +15,11 @@
 //   the colours the layer shows the same frame in (video.mm), so a video
 //   moving between the two does not change shade.
 // - releasePlayer(id): stopped, and everything it holds let go.
+// - playerCanPlayType(type) -> boolean: whether a player can play what a
+//   MIME type with its parameters names, `codecs` among them, as a page's
+//   `canPlayType` asks before it picks a source:
+//   `+[AVURLAsset isPlayableExtendedMIMEType:]`, after the supplemental
+//   decoders a player would have registered. Synchronous, on any thread.
 //
 // Events, by `id`: `player-metadata { width, height, duration }` when the
 // item is ready and whenever its size changes (`duration` is Infinity for a
@@ -272,6 +277,24 @@ static void RegisterSupplementalDecoders() {
   });
 }
 
+// Whether AVFoundation plays what a MIME type names, its `codecs` parameter
+// counted: `video/mp4; codecs="av01.0.05M.10"` is false on a Mac with no AV1
+// decoder, where `video/mp4` alone is true. The supplemental decoders go in
+// first, as a player's do, or VP9 would be refused here and played there.
+static Napi::Value PlayerCanPlayType(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  if (!info[0].IsString()) {
+    Napi::TypeError::New(env, "playerCanPlayType(type): type is a MIME type string")
+        .ThrowAsJavaScriptException();
+    return env.Undefined();
+  }
+  RegisterSupplementalDecoders();
+  std::string type = info[0].As<Napi::String>().Utf8Value();
+  if (type.empty()) return Napi::Boolean::New(env, false);
+  NSString* t = [NSString stringWithUTF8String:type.c_str()];
+  return Napi::Boolean::New(env, t && [AVURLAsset isPlayableExtendedMIMEType:t]);
+}
+
 static Napi::Value CreatePlayer(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
   RegisterSupplementalDecoders();
@@ -435,4 +458,5 @@ void InitPlayer(Napi::Env env, Napi::Object exports) {
   exports.Set("playerSeek", Napi::Function::New(env, PlayerSeek));
   exports.Set("playerCopyFrame", Napi::Function::New(env, PlayerCopyFrame));
   exports.Set("releasePlayer", Napi::Function::New(env, ReleasePlayer));
+  exports.Set("playerCanPlayType", Napi::Function::New(env, PlayerCanPlayType));
 }

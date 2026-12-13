@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.39.0](https://github.com/windowkit/appkit/compare/v0.38.0...v0.39.0) (2026-12-13)
+
+
+### Features
+
+* playerCanPlayType says whether a player plays a MIME type with its codecs, as a page's canPlayType asks ([#164](https://github.com/windowkit/appkit/issues/164)) ([b542f5e](https://github.com/windowkit/appkit/commit/b542f5e0008737498eeefe014c7d02b1200862b3))
+
 ## [0.38.0](https://github.com/windowkit/appkit/compare/v0.37.1...v0.38.0) (2026-12-09)
 
 

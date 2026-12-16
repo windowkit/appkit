@@ -4524,6 +4524,20 @@ static Napi::Value CtxStroke(const Napi::CallbackInfo& info) {
   KeepPathAround(s->ctx, ^{ CGContextStrokePath(s->ctx); });
   return info.Env().Undefined();
 }
+// ctxStrokedPath(surface): the current path replaced by the outline its
+// stroke would cover — CGContextReplacePathWithStrokedPath, under the line
+// width, cap, join, miter limit and dash in force — for a caller to fill or
+// clip. A stroke has no gradient of its own in CoreGraphics, so canvas's
+// strokeStyle = gradient is this, then fillLinearGradient or
+// fillRadialGradient through the current path, which clip nonzero, the rule
+// a stroked outline is made for. The path is replaced, not kept: the caller
+// rebuilds the canvas path if it is asked for again.
+static Napi::Value CtxStrokedPath(const Napi::CallbackInfo& info) {
+  CALSurface* s = SurfaceFrom(info[0]);
+  if (!s) return info.Env().Undefined();
+  if (!CGContextIsPathEmpty(s->ctx)) CGContextReplacePathWithStrokedPath(s->ctx);
+  return info.Env().Undefined();
+}
 // ctxClip(surface, evenOdd): the flag ctxFill takes, so canvas's
 // clip(path, 'evenodd') — an SVG <clipPath> with clip-rule="evenodd" — cuts
 // a ring rather than the square around it. Absent is nonzero, as before.
@@ -4823,6 +4837,11 @@ static void ClipForGradient(CALSurface* s, const Napi::CallbackInfo& info,
                            info[at + 1].As<Napi::Number>().DoubleValue(),
                            info[at + 2].As<Napi::Number>().DoubleValue(),
                            info[at + 3].As<Napi::Number>().DoubleValue()));
+  } else if (CGContextIsPathEmpty(s->ctx)) {
+    // CGContextClip leaves the clip as it was for an empty path, and the
+    // gradient would cover everything, where canvas fills nothing: a
+    // stroked outline of a zero-length butt-capped line is one
+    CGContextClipToRect(s->ctx, CGRectZero);
   } else {
     KeepPathAround(s->ctx, ^{ CGContextClip(s->ctx); });
   }
@@ -8852,6 +8871,7 @@ void InitBackend(Napi::Env env, Napi::Object exports) {
   BFN("ctxSetLineDash", CtxSetLineDash);
   BFN("ctxFill", CtxFill);
   BFN("ctxStroke", CtxStroke);
+  BFN("ctxStrokedPath", CtxStrokedPath);
   BFN("ctxClip", CtxClip);
   BFN("ctxFillRect", CtxFillRect);
   BFN("ctxStrokeRect", CtxStrokeRect);

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.40.0](https://github.com/windowkit/appkit/compare/v0.39.0...v0.40.0) (2026-12-16)
+
+
+### Features
+
+* ctxStrokedPath replaces the current path with the outline its stroke covers, so a renderer can fill a stroke with a gradient where CoreGraphics strokes only in a colour, and a gradient fill through an empty path fills nothing ([#166](https://github.com/windowkit/appkit/issues/166)) ([4f734f0](https://github.com/windowkit/appkit/commit/4f734f0060b8fb06ae2a91c85838281c9833abfd))
+
 ## [0.39.0](https://github.com/windowkit/appkit/compare/v0.38.0...v0.39.0) (2026-12-13)
 
 

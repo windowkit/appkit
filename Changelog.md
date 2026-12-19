@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.41.0](https://github.com/windowkit/appkit/compare/v0.40.0...v0.41.0) (2026-12-19)
+
+
+### Features
+
+* a pushed accessibility mirror that VoiceOver, Voice Control and Accessibility Inspector read ([#168](https://github.com/windowkit/appkit/issues/168)) ([8c859ea](https://github.com/windowkit/appkit/commit/8c859ea10a5b5e96de53cbd5f85cfeaa1e2e5ee2))
+
 ## [0.40.0](https://github.com/windowkit/appkit/compare/v0.39.0...v0.40.0) (2026-12-16)
 
 

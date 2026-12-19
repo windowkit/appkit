@@ -732,6 +732,9 @@ static void AddWindowHandle(CALEvent& ev, NSWindow* win) {
   if (id) ev.HandleRef("handle", id.unsignedLongLongValue);
 }
 
+// accessibility.mm's events name the window the same way.
+void CALAddWindowHandle(CALEvent& ev, NSWindow* win) { AddWindowHandle(ev, win); }
+
 static CALEvent WindowEvent(NSWindow* win, const char* type) {
   CALEvent ev(type);
   ev.Num("windowNumber", (double)win.windowNumber);
@@ -911,8 +914,25 @@ static char kDelegateKey;
   id dragProvider_;
 }
 @end
+// accessibility.mm: the mirror the renderer pushes (axUpdate)
+NSArray* CALAXViewChildren(NSView* view);
+id CALAXViewHitTest(NSView* view, NSPoint point);
+id CALAXViewFocused(NSView* view);
+
 @implementation CALBackendView
 - (BOOL)acceptsFirstResponder { return YES; }
+// Everything in the view is drawn, so AppKit can describe none of it: the
+// accessibility tree is the renderer's, pushed into a mirror
+// (accessibility.mm). The view itself is ignored, so the mirror's top-level
+// elements are the window's children in the tree a client sees.
+- (BOOL)isAccessibilityElement { return NO; }
+- (NSArray*)accessibilityChildren { return CALAXViewChildren(self); }
+- (id)accessibilityHitTest:(NSPoint)point {
+  return CALAXViewHitTest(self, point) ?: NSAccessibilityUnignoredAncestor(self);
+}
+- (id)accessibilityFocusedUIElement {
+  return CALAXViewFocused(self) ?: NSAccessibilityUnignoredAncestor(self);
+}
 - (BOOL)isFlipped { return YES; }
 - (void)keyDown:(NSEvent*)event { (void)event; }  // no beep; JS observes keys
 // AppKit asks again at every change of the view's geometry, which is every

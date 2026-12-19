@@ -1877,6 +1877,8 @@ void InitSystemAudio(Napi::Env env, Napi::Object exports);
 void InitDisplayStream(Napi::Env env, Napi::Object exports);
 // filtergraph.mm: ctxDrawFilterGraph, an SVG filter graph run by Metal.
 void InitFilterGraph(Napi::Env env, Napi::Object exports);
+// accessibility.mm: the NSAccessibility mirror a renderer pushes its tree to.
+void InitAccessibility(Napi::Env env, Napi::Object exports);
 
 static Napi::Object Init(Napi::Env env, Napi::Object exports) {
 #define FN(js, fn) exports.Set(js, Napi::Function::New(env, fn))
@@ -1930,6 +1932,7 @@ static Napi::Object Init(Napi::Env env, Napi::Object exports) {
   InitSystemAudio(env, exports);
   InitDisplayStream(env, exports);
   InitFilterGraph(env, exports);
+  InitAccessibility(env, exports);
   return exports;
 }
 

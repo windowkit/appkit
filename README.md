@@ -125,8 +125,8 @@ waits on the UI thread (`test/threaded-verbs.js` covers each row):
 
 | from a worker | verbs |
 | --- | --- |
-| unchanged, on the calling thread | surfaces and video surfaces, every `ctx*` (`ctxDrawSymbol` included), layouts and fonts, `symbolSize`, `pasteboardTypeForMIME`, `pasteboardTypeInfo`, `contentTypeFor`, `colorSpace`, `lastInputMs` |
-| a command, answering nothing | `initApp`, `setActivationPolicy`, `setAppName`, `activateApp`, `showWindow`, `hideWindow`, `setWindowFrame`, `setWindowTitle`, `setWindowMinMax`, `setWindowFullScreen`, `setWindowZoomed`, `setWindowMiniaturized`, `setWindowIgnoresMouseEvents`, `invalidateWindowShadow`, `destroyWindow2`, `setCursor`, `setMainMenu`, `setDockMenu`, `setDockBadge`, `cancelUserAttention`, `setStatusItem`, `setStatusItemMenu`, `removeStatusItem`, `registerDropTypes`, `setDropResponse`, `pasteboardWriteText`, `pasteboardWrite`, `pasteboardClear`, `cancelPanel`, `cancelPopUpMenu`; the test posts `postMouseEvent`, `postKeyEvent`, `postAppleEvent`, `postAccessibilityDisplayChange` |
+| unchanged, on the calling thread | surfaces and video surfaces, every `ctx*` (`ctxDrawSymbol` included), layouts and fonts, `symbolSize`, `pasteboardTypeForMIME`, `pasteboardTypeInfo`, `contentTypeFor`, `colorSpace`, `lastInputMs`, `axActive`, `axListening`, `axAnnounce` (its answer; the post is queued) |
+| a command, answering nothing | `initApp`, `setActivationPolicy`, `setAppName`, `activateApp`, `showWindow`, `hideWindow`, `setWindowFrame`, `setWindowTitle`, `setWindowMinMax`, `setWindowFullScreen`, `setWindowZoomed`, `setWindowMiniaturized`, `setWindowIgnoresMouseEvents`, `invalidateWindowShadow`, `destroyWindow2`, `setCursor`, `setMainMenu`, `setDockMenu`, `setDockBadge`, `cancelUserAttention`, `setStatusItem`, `setStatusItemMenu`, `removeStatusItem`, `registerDropTypes`, `setDropResponse`, `pasteboardWriteText`, `pasteboardWrite`, `pasteboardClear`, `cancelPanel`, `cancelPopUpMenu`, `axUpdate`, `axFocusChanged`, `axClear`; the test posts `postMouseEvent`, `postKeyEvent`, `postAppleEvent`, `postAccessibilityDisplayChange` |
 | a handle at the call | `createWindow2`, followed by `window-created { handle, windowNumber }`; every event about the window, input included, carries `handle`, so `ev.handle === win` |
 | | `windowRootLayer`, allocated with the window |
 | | `createStatusItem`: its clicks carry the handle, and it is held until `removeStatusItem` |
@@ -134,7 +134,7 @@ waits on the UI thread (`test/threaded-verbs.js` covers each row):
 | | `openPanel` / `savePanel`: the answer through the callback, as before |
 | | `popUpMenu`: the menu opens from a callout of its own, and answers through the callback |
 | the published copy | `getWindowFrame`, `windowIsVisible`, `windowNumber` (all `null` until the window is made), `listScreens`, `accessibilityDisplayOptions`, `activationPolicy`, `appInfo`, `pasteboardChangeCount` |
-| a callback, the last argument | `pasteboardReadText`, `snapshotWindow`, `snapshotStatusItem`, `windowNumberAtPoint`, `mainMenuInfo`, `dockMenuInfo`, `statusItemInfo`, `activateMenuItem`, `activateDockMenuItem`, `activateStatusItemMenuItem`, `popUpMenuInfo`, `activatePopUpMenuItem`, `clickStatusItem`, `dragItems`, `dragItemData`, `dragItemString`, `postDragEvent`. On the main thread each still answers synchronously when no callback is given. |
+| a callback, the last argument | `pasteboardReadText`, `snapshotWindow`, `snapshotStatusItem`, `windowNumberAtPoint`, `mainMenuInfo`, `dockMenuInfo`, `statusItemInfo`, `activateMenuItem`, `activateDockMenuItem`, `activateStatusItemMenuItem`, `popUpMenuInfo`, `activatePopUpMenuItem`, `clickStatusItem`, `axRead`, `axNames`, `axPerform`, `axSet`, `axHitTest`, `axFocused`, `dragItems`, `dragItemData`, `dragItemString`, `postDragEvent`. On the main thread each still answers synchronously when no callback is given. |
 | events | `beginDrag`: `drag-session-began`, or `drag-session-ended` with nothing dropped. Its `provide` is a TypeError; give every value up front. |
 
 A few verbs behave differently from a worker:
@@ -2079,6 +2079,65 @@ Mechanism only: what to do with `reduceMotion` is the renderer's (react-x11: loo
 `native.postAccessibilityDisplayChange()` posts the same notification through the same centre,
 so the observer path can be exercised without touching the user's settings — test-only, like
 `postAppleEvent`; `test/accessibility-display.js` is the check.
+
+## Accessibility: a pushed mirror for VoiceOver
+
+A renderer that draws its own controls describes them to VoiceOver, Voice Control,
+Switch Control and Accessibility Inspector by pushing a tree. The bridge keeps it as
+`NSAccessibilityElement`s on the main thread and answers AppKit from it synchronously, so a
+screen reader never waits on JS, a worker's included. react-x11's Cocoa backend is the user
+(`src/cocoa/a11y.js` there); its design record is react-x11's
+`design/architecture/macos-accessibility.md`.
+
+```js
+native.axUpdate(win, {
+  root: [1],            // the window's top-level ids, in order
+  focused: 2,           // the focused id, or 0
+  nodes: [              // added or changed nodes, whole
+    { id: 1, parent: 0, children: [2], role: 'AXGroup', ignored: true, x: 0, y: 0, width: 300, height: 200 },
+    { id: 2, parent: 1, children: [], role: 'AXButton', label: 'Save', actions: 1 | 16,
+      focusable: true, x: 10, y: 10, width: 80, height: 24 },
+  ],
+  removed: [],          // ids that are gone
+});
+native.axFocusChanged(win, 2);            // focus moved: VoiceOver follows
+native.axAnnounce(win, 'Saved', false);   // -> whether anybody is listening; true = assertive
+native.axClear(win);                      // drop the window's mirror
+native.axActive(win);                     // a client read this window in the last 5 s
+native.axListening();                     // VoiceOver is on, or anything read lately
+```
+
+- **A node** carries `role`, `subrole`, `roleDescription`, `label`, `help`, `identifier`,
+  `placeholder`, `value` (a number or a string) with `min`/`max` and `valueDescription`,
+  the states `enabled`, `focused`, `focusable`, `selected`, `required`, `header`,
+  `expanded` (absent, false or true) and `ignored`, a frame in points relative to the
+  window's content (top-left origin; converted to the screen when asked, so a window that
+  moves needs no push), the table fields `rowIndex`, `columnIndex`, `rowCount`,
+  `columnCount`, `level`, and `actions`: press 1, increment 2, decrement 4, setValue 8,
+  focus 16, showMenu 32, cancel 64, expand 128, select 256, scroll 512. Only what is
+  pushed is advertised.
+- **An ignored node** is kept, so ids and parents keep their shape, and skipped the way
+  AppKit skips an ignored view: its children are promoted.
+- **A text control** adds `text: { editable, multiline, selectionStart, selectionEnd,
+  lines: [{ start, length, x, y, width, height, stops? }] }`, offsets in UTF-16 and
+  `stops` the x of each character's leading edge. That answers the character count,
+  selection, visible range, line and range queries and `AXBoundsForRange`.
+- **Tables and outlines** answer rows, columns (synthesized, one per `columnIndex`), cells,
+  headers, selected rows and disclosure from the table fields.
+- **Notifications are derived from the diff**: created and destroyed, value, title,
+  selected text (with the `userInfo` keys WebKit posts, so VoiceOver speaks the character
+  typed rather than the field), selected rows and children, row expanded and collapsed,
+  layout changed, and a menu opened or closed for a mirror rooted at `AXMenu`.
+- **Events**: an action is `ax-action { handle, windowNumber, id, action, value?, start?,
+  length? }`; the bridge answers AppKit YES at once and the renderer decides what happens.
+  `ax-wanted { handle, windowNumber }` is the first read after a quiet spell: push now,
+  the client is attaching.
+
+`axRead(win, id, attr, param?)`, `axNames`, `axPerform`, `axSet`, `axHitTest(win, x, y)`
+and `axFocused` are test hooks: they ask an element through the attribute names an AT uses,
+honouring `isAccessibilitySelectorAllowed:` as AppKit's own dispatch does, which in-process
+`NSAccessibilityElement` offers no other way to do. `test/accessibility.js` drives them in
+pump mode and from a worker. In-process calls need no Accessibility permission.
 
 ## Idle time (an empty desk)
 

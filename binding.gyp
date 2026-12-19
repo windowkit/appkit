@@ -16,7 +16,8 @@
         "src/systemaudio.mm",
         "src/displaystream.mm",
         "src/filtergraph.mm",
-        "src/videocodec.mm"
+        "src/videocodec.mm",
+        "src/accessibility.mm"
       ],
       "include_dirs": [
         "<!@(node -p \"require('node-addon-api').include\")"

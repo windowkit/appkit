@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: [18, 22, 26]
+        node-version: [22, 24, 26]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -313,7 +313,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 18
+          node-version: 22
       - run: npm install --build-from-source
       - name: Package the binaries as prebuilds (native arm64 + cross x64)
         run: |
@@ -344,3 +344,31 @@ jobs:
           name: prebuild-darwin
           path: prebuilds/
           if-no-files-found: error
+
+  # The oldest Node `engines` admits, held to less than the tests: the prebuild,
+  # built on Node 22, loads there and paints.
+  smoke:
+    name: smoke (20)
+    needs: prebuild
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/download-artifact@v4
+        with:
+          name: prebuild-darwin
+          path: prebuilds/
+      - run: npm install
+      - name: Load the prebuild and paint
+        run: |
+          node -e "
+            require('./prebuilds/darwin-arm64/calayers.node');
+            const m = require('.');
+            const n = m.native ?? m;
+            const s = n.createSurface(16, 16, 1);
+            n.ctxSetFillColor(s, 1, 0, 0, 1);
+            n.ctxFillRect(s, 0, 0, 16, 16);
+            if (n.ctxGetImageData(s, 4, 4, 1, 1)[0] !== 255) process.exit(1);
+          "

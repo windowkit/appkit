@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 18
+          node-version: 22
       - run: npm install --build-from-source
       - name: Package the binaries as prebuilds (native arm64 + cross x64)
         run: |

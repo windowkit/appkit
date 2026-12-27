@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.41.1](https://github.com/windowkit/appkit/compare/v0.41.0...v0.41.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* drawLayout, ctxDrawGlyphs and drawLayoutGradient keep the current path out of what they draw, where a COLR glyph filled a rect left by a clip ([#170](https://github.com/windowkit/appkit/issues/170)) ([75b5b28](https://github.com/windowkit/appkit/commit/75b5b28ea8684783884ce8d0490f7378a9309f78))
+
 ## [0.41.0](https://github.com/windowkit/appkit/compare/v0.40.0...v0.41.0) (2026-12-19)
 
 

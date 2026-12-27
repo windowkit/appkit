@@ -7014,6 +7014,25 @@ static void BUnsmoothedText(CGContextRef ctx) {
   CGContextSetShouldSubpixelQuantizeFonts(ctx, false);
 }
 
+// canvas keeps the path across text too, and text is not drawn through it. A
+// COLR glyph's layers are drawn by filling the context's path with the glyph
+// added to it, so a rect left there by rect + clip was filled in the layer's
+// colour. Set the path aside for as long as one of these lives.
+struct PathAside {
+  CGContextRef ctx;
+  CGPathRef kept;
+  explicit PathAside(CGContextRef c) : ctx(c), kept(CGContextCopyPath(c)) {
+    CGContextBeginPath(ctx);
+  }
+  ~PathAside() {
+    CGContextBeginPath(ctx);
+    if (kept) {
+      CGContextAddPath(ctx, kept);
+      CGPathRelease(kept);
+    }
+  }
+};
+
 // drawLayout(surface, layoutHandle, x, y) — honours the surface CTM and clip.
 static Napi::Value DrawLayout(const Napi::CallbackInfo& info) {
   CALSurface* s = SurfaceFrom(info[0]);
@@ -7022,6 +7041,7 @@ static Napi::Value DrawLayout(const Napi::CallbackInfo& info) {
   double x = info[2].As<Napi::Number>().DoubleValue();
   double y = info[3].As<Napi::Number>().DoubleValue();
   CGContextRef ctx = s->ctx;
+  PathAside aside(ctx);
   CGContextSaveGState(ctx);
   BUnsmoothedText(ctx);
   // The base CTM is y-flipped for canvas semantics; text needs unflipping
@@ -7089,6 +7109,7 @@ static Napi::Value CtxDrawGlyphs(const Napi::CallbackInfo& info) {
   if (!info[1].IsArray()) return info.Env().Undefined();
   Napi::Array runs = info[1].As<Napi::Array>();
   CGContextRef ctx = s->ctx;
+  PathAside aside(ctx);
   CGContextSaveGState(ctx);
   BUnsmoothedText(ctx);
   CGContextSetTextMatrix(ctx, CGAffineTransformMakeScale(1, -1));
@@ -7258,6 +7279,7 @@ static Napi::Value DrawLayoutGradient(const Napi::CallbackInfo& info) {
       comps.push_back(stopsArr.Get(i + c).As<Napi::Number>().DoubleValue());
   }
   CGContextRef ctx = s->ctx;
+  PathAside aside(ctx);
   CGContextSaveGState(ctx);
   // CTLineDraw saves/restores the graphics state internally, so a clip
   // accumulated through kCGTextClip is popped with it — the classic trap.
@@ -7289,7 +7311,6 @@ static Napi::Value DrawLayoutGradient(const Napi::CallbackInfo& info) {
       }
     }
   }
-  CGContextBeginPath(ctx);
   CGContextAddPath(ctx, outline);
   CGPathRelease(outline);
   CGContextClip(ctx);

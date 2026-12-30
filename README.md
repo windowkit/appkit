@@ -126,7 +126,7 @@ waits on the UI thread (`test/threaded-verbs.js` covers each row):
 | from a worker | verbs |
 | --- | --- |
 | unchanged, on the calling thread | surfaces and video surfaces, every `ctx*` (`ctxDrawSymbol` included), layouts and fonts, `symbolSize`, `pasteboardTypeForMIME`, `pasteboardTypeInfo`, `contentTypeFor`, `colorSpace`, `lastInputMs`, `axActive`, `axListening`, `axAnnounce` (its answer; the post is queued) |
-| a command, answering nothing | `initApp`, `setActivationPolicy`, `setAppName`, `activateApp`, `showWindow`, `hideWindow`, `setWindowFrame`, `setWindowTitle`, `setWindowMinMax`, `setWindowFullScreen`, `setWindowZoomed`, `setWindowMiniaturized`, `setWindowIgnoresMouseEvents`, `invalidateWindowShadow`, `destroyWindow2`, `setCursor`, `setMainMenu`, `setDockMenu`, `setDockBadge`, `cancelUserAttention`, `setStatusItem`, `setStatusItemMenu`, `removeStatusItem`, `registerDropTypes`, `setDropResponse`, `pasteboardWriteText`, `pasteboardWrite`, `pasteboardClear`, `cancelPanel`, `cancelPopUpMenu`, `axUpdate`, `axFocusChanged`, `axClear`; the test posts `postMouseEvent`, `postKeyEvent`, `postAppleEvent`, `postAccessibilityDisplayChange` |
+| a command, answering nothing | `initApp`, `setActivationPolicy`, `setAppName`, `activateApp`, `showWindow`, `hideWindow`, `setWindowFrame`, `setWindowTitle`, `setWindowMinMax`, `setWindowFullScreen`, `setWindowZoomed`, `setWindowMiniaturized`, `setWindowIgnoresMouseEvents`, `invalidateWindowShadow`, `destroyWindow2`, `setCursor`, `setCursorImage`, `setMainMenu`, `setDockMenu`, `setDockBadge`, `cancelUserAttention`, `setStatusItem`, `setStatusItemMenu`, `removeStatusItem`, `registerDropTypes`, `setDropResponse`, `pasteboardWriteText`, `pasteboardWrite`, `pasteboardClear`, `cancelPanel`, `cancelPopUpMenu`, `axUpdate`, `axFocusChanged`, `axClear`; the test posts `postMouseEvent`, `postKeyEvent`, `postAppleEvent`, `postAccessibilityDisplayChange` |
 | a handle at the call | `createWindow2`, followed by `window-created { handle, windowNumber }`; every event about the window, input included, carries `handle`, so `ev.handle === win` |
 | | `windowRootLayer`, allocated with the window |
 | | `createStatusItem`: its clicks carry the handle, and it is held until `removeStatusItem` |
@@ -1917,6 +1917,19 @@ it has answered; `activatePopUpMenuItem(menu, index)` chooses an item the
 way tracking would and ends the tracking. In pump mode, keys posted with
 `postKeyEvent` before the call are read by the tracking as a person's would
 be (`test/popup-menu.js`).
+
+## Cursors
+
+`native.setCursor(name)` shows one of AppKit's cursors by its CSS name. For a
+picture of the app's own:
+
+```js
+// straight-alpha RGBA, top row first; the hot spot in the picture's pixels;
+// `scale` pixels to a point, 2 for one drawn for a retina display
+native.setCursorImage(rgba, width, height, hotX, hotY, scale);
+```
+
+Either stands until the next cursor is set. Each side is at most 1024 pixels.
 
 ## Dock & app presence
 

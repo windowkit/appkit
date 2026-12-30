@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.42.0](https://github.com/windowkit/appkit/compare/v0.41.1...v0.42.0) (2026-12-30)
+
+
+### Features
+
+* setCursorImage shows a picture as the cursor ([#173](https://github.com/windowkit/appkit/issues/173)) ([c7cdb50](https://github.com/windowkit/appkit/commit/c7cdb50cbbba472e0d9aa199a1e5332272964b97))
+
+
+### Bug Fixes
+
+* require Node 20.19, and build the prebuild on Node 22 ([#172](https://github.com/windowkit/appkit/issues/172)) ([97a07e5](https://github.com/windowkit/appkit/commit/97a07e5231e793eb675b3d0c418b94351d3561c1))
+
 ## [0.41.1](https://github.com/windowkit/appkit/compare/v0.41.0...v0.41.1) (2026-12-27)
 
 

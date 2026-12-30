@@ -302,7 +302,7 @@ static void DispatchEvent(Napi::Env env, NSEvent* e) {
   gEventCb.Call({ev});
 }
 
-// postMouseEvent(win, 'down'|'up'|'move'|'drag', x, y) — synthesizes an event
+// postMouseEvent(win, 'down'|'up'|'move'|'drag', x, y, clickCount?) — synthesizes an event
 // through the normal pump path (top-left coords). Handy for automated tests.
 // A command in threaded mode, like every test-only post.
 static Napi::Value PostMouseEvent(const Napi::CallbackInfo& info) {
@@ -315,6 +315,9 @@ static Napi::Value PostMouseEvent(const Napi::CallbackInfo& info) {
   else if (t == "up") type = NSEventTypeLeftMouseUp;
   else if (t == "drag") type = NSEventTypeLeftMouseDragged;
   else type = NSEventTypeMouseMoved;
+  NSInteger clicks = info.Length() > 4 && info[4].IsNumber()
+                         ? info[4].As<Napi::Number>().Int32Value()
+                         : 1;
   CALOnUI(^{
     NSWindow* win = CALResolve(target);
     if (!win) return;
@@ -327,7 +330,7 @@ static Napi::Value PostMouseEvent(const Napi::CallbackInfo& info) {
                                 windowNumber:win.windowNumber
                                      context:nil
                                  eventNumber:0
-                                  clickCount:1
+                                  clickCount:clicks
                                     pressure:1];
     [NSApp postEvent:e atStart:NO];
   });

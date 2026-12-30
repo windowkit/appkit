@@ -155,6 +155,8 @@ async function run() {
   native.cancelUserAttention(attention);
   native.setCursor('text');
   native.setCursor('arrow');
+  native.setCursorImage(new Uint8Array(4 * 4 * 4).fill(255), 4, 4, 2, 2, 2);
+  native.setCursor('arrow');
   say('menus, Dock, app: ok');
 
   // --- the pasteboard ---------------------------------------------------------

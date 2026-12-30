@@ -7857,6 +7857,69 @@ static Napi::Value SetCursorFn(const Napi::CallbackInfo& info) {
   return info.Env().Undefined();
 }
 
+// setCursorImage(rgba, width, height, hotX, hotY, scale) — a picture as the
+// cursor: straight-alpha RGBA, top row first, the hot spot in its pixels, and
+// `scale` pixels to a point (2 for one drawn for a retina display). Like
+// setCursor it stands until the next cursor is set.
+static Napi::Value SetCursorImageFn(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  if (info.Length() < 3 || !info[0].IsTypedArray() || !info[1].IsNumber() ||
+      !info[2].IsNumber()) {
+    Napi::TypeError::New(env, "setCursorImage: expected (rgba, width, height, hotX, hotY, scale)")
+        .ThrowAsJavaScriptException();
+    return env.Undefined();
+  }
+  Napi::TypedArray view = info[0].As<Napi::TypedArray>();
+  int64_t w = info[1].As<Napi::Number>().Int64Value();
+  int64_t h = info[2].As<Napi::Number>().Int64Value();
+  if (w < 1 || h < 1 || w > 1024 || h > 1024 ||
+      view.ByteLength() != static_cast<size_t>(w * h * 4)) {
+    Napi::RangeError::New(env, "setCursorImage: rgba must be width * height * 4 bytes, each side 1 to 1024")
+        .ThrowAsJavaScriptException();
+    return env.Undefined();
+  }
+  double hotX = info.Length() > 3 && info[3].IsNumber() ? info[3].As<Napi::Number>().DoubleValue() : 0;
+  double hotY = info.Length() > 4 && info[4].IsNumber() ? info[4].As<Napi::Number>().DoubleValue() : 0;
+  double scale = info.Length() > 5 && info[5].IsNumber() ? info[5].As<Napi::Number>().DoubleValue() : 1;
+  if (!(scale > 0)) scale = 1;
+  const uint8_t* bytes =
+      static_cast<const uint8_t*>(view.ArrayBuffer().Data()) + view.ByteOffset();
+  NSData* pixels = [NSData dataWithBytes:bytes length:view.ByteLength()];
+  hotX = fmin(fmax(hotX, 0), w - 1);
+  hotY = fmin(fmax(hotY, 0), h - 1);
+  CALOnUI(^{
+    CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)pixels);
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGImageRef image = CGImageCreate(w, h, 8, 32, w * 4, cs,
+                                     kCGBitmapByteOrderDefault | (CGBitmapInfo)kCGImageAlphaLast,
+                                     provider, NULL, false, kCGRenderingIntentDefault);
+    CGColorSpaceRelease(cs);
+    CGDataProviderRelease(provider);
+    if (!image) return;
+    NSImage* picture = [[NSImage alloc] initWithCGImage:image
+                                                   size:NSMakeSize(w / scale, h / scale)];
+    CGImageRelease(image);
+    NSCursor* cursor = [[NSCursor alloc] initWithImage:picture
+                                               hotSpot:NSMakePoint(hotX / scale, hotY / scale)];
+    [cursor set];
+  });
+  return env.Undefined();
+}
+
+// currentCursorInfo() — the size in points and hot spot of the cursor AppKit
+// is showing, for tests; null away from the main thread.
+static Napi::Value CurrentCursorInfoFn(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  if (![NSThread isMainThread]) return env.Null();
+  NSCursor* cursor = NSCursor.currentCursor;
+  Napi::Object out = Napi::Object::New(env);
+  out.Set("width", cursor.image.size.width);
+  out.Set("height", cursor.image.size.height);
+  out.Set("hotX", cursor.hotSpot.x);
+  out.Set("hotY", cursor.hotSpot.y);
+  return out;
+}
+
 // postKeyEvent(win, down, keyCode, chars, modifiers) — synthetic keys for
 // tests, through the real pump like postMouseEvent.
 static Napi::Value PostKeyEvent(const Napi::CallbackInfo& info) {
@@ -8997,6 +9060,8 @@ void InitBackend(Napi::Env env, Napi::Object exports) {
   BFN("accessibilityDisplayOptions", AccessibilityDisplayOptionsFn);
   BFN("postAccessibilityDisplayChange", PostAccessibilityDisplayChange);
   BFN("setCursor", SetCursorFn);
+  BFN("setCursorImage", SetCursorImageFn);
+  BFN("currentCursorInfo", CurrentCursorInfoFn);
   BFN("postKeyEvent", PostKeyEvent);
   BFN("postAppleEvent", PostAppleEvent);
   BFN("registerDropTypes", RegisterDropTypes);

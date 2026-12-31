@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.43.0](https://github.com/windowkit/appkit/compare/v0.42.0...v0.43.0) (2026-12-31)
+
+
+### Features
+
+* a window can draw in its title bar, its buttons centred in the height it asks for ([#175](https://github.com/windowkit/appkit/issues/175)) ([cafb26e](https://github.com/windowkit/appkit/commit/cafb26edbc742ed8061421e3210c5faa38aeb335))
+
 ## [0.42.0](https://github.com/windowkit/appkit/compare/v0.41.1...v0.42.0) (2026-12-30)
 
 

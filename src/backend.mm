@@ -230,6 +230,11 @@ struct PubWindow {
   // what the window manager did with the window: full screen in a Space of
   // its own, zoomed to its standard frame, minimized to the Dock
   bool fullscreen = false, zoomed = false, miniaturized = false;
+  // an overlaid title bar: its height, and the window buttons in content
+  // coordinates, empty where there are none (full screen)
+  bool overlay = false;
+  double barHeight = 0;
+  NSRect buttons = NSZeroRect;
 };
 
 struct PubScreen {
@@ -297,6 +302,16 @@ static bool WindowOnGlass(NSWindow* win) {
   return (win.occlusionState & NSWindowOcclusionStateVisible) != 0;
 }
 
+// The title bar overlay, in its own section below the hosting view it keeps
+// its state on.
+static void ReadTitleBar(NSWindow* win, PubWindow* s);
+static void ApplyTitleBarLayout(NSWindow* win);
+static void OweTitleBarLayout(NSWindow* win);
+static void TitleBarFullScreen(NSWindow* win, bool entering, bool ended);
+static void AnnounceTitleBar(NSWindow* win);
+static bool AppsMouseEvent(NSEvent* e, const char** type);
+static void ApplyTitleBar(NSWindow* win, bool overlay, double height);
+
 // The content rect, top-left global coordinates, points.
 static PubWindow WindowStateOf(NSWindow* win) {
   NSRect content = ContentViewScreenRect(win);
@@ -320,7 +335,24 @@ static PubWindow WindowStateOf(NSWindow* win) {
   bool transition = objc_getAssociatedObject(win, &kFullScreenTransitionKey) != nil;
   s.zoomed = !s.fullscreen && !s.miniaturized && !transition &&
              (win.styleMask & NSWindowStyleMaskResizable) && win.isZoomed;
+  ReadTitleBar(win, &s);
   return s;
+}
+
+// { height, buttons: { x, y, width, height } | null }, or null for a window
+// whose title bar is its own: what a renderer lays its bar out by.
+static std::string TitleBarJson(const PubWindow& s) {
+  if (!s.overlay) return "null";
+  char json[200];
+  if (NSIsEmptyRect(s.buttons)) {
+    snprintf(json, sizeof json, "{\"height\":%g,\"buttons\":null}", s.barHeight);
+  } else {
+    snprintf(json, sizeof json,
+             "{\"height\":%g,\"buttons\":{\"x\":%g,\"y\":%g,\"width\":%g,\"height\":%g}}",
+             s.barHeight, s.buttons.origin.x, s.buttons.origin.y,
+             s.buttons.size.width, s.buttons.size.height);
+  }
+  return json;
 }
 
 // getWindowFrame's shape.
@@ -339,6 +371,23 @@ static Napi::Object WindowStateObject(Napi::Env env, const PubWindow& s) {
   r.Set("fullscreen", s.fullscreen);
   r.Set("zoomed", s.zoomed);
   r.Set("miniaturized", s.miniaturized);
+  if (s.overlay) {
+    Napi::Object bar = Napi::Object::New(env);
+    bar.Set("height", s.barHeight);
+    if (NSIsEmptyRect(s.buttons)) {
+      bar.Set("buttons", env.Null());
+    } else {
+      Napi::Object buttons = Napi::Object::New(env);
+      buttons.Set("x", s.buttons.origin.x);
+      buttons.Set("y", s.buttons.origin.y);
+      buttons.Set("width", s.buttons.size.width);
+      buttons.Set("height", s.buttons.size.height);
+      bar.Set("buttons", buttons);
+    }
+    r.Set("titleBar", bar);
+  } else {
+    r.Set("titleBar", env.Null());
+  }
   return r;
 }
 
@@ -713,6 +762,7 @@ static Napi::Value PostAccessibilityDisplayChange(const Napi::CallbackInfo& info
 
 @interface CALBackendDelegate : NSObject <NSWindowDelegate> {
  @public
+  __weak NSWindow* titleBarWindow_;  // whose title bar this one lays out
   double handshakeMs_;  // setResizeHandshake's budget; 0 is off
   // setWindowFullScreen during a transition, which AppKit ignores a toggle
   // in: -1 for none, else the state to toggle to once it ends
@@ -774,6 +824,8 @@ static void AwaitFrameForResize(NSWindow* win, double waitMs) {
 @implementation CALBackendDelegate
 - (void)windowDidResize:(NSNotification*)n {
   NSWindow* win = n.object;
+  ApplyTitleBarLayout(win);
+  AnnounceTitleBar(win);  // a right-to-left system's buttons move with the width
   EmitWindowGeometry(win, "window-resize", win.inLiveResize);
   // threaded mode's: in pump mode the event above ran the renderer inside
   // this very call, and its frame is already in this transaction
@@ -841,6 +893,7 @@ static void AwaitFrameForResize(NSWindow* win, double waitMs) {
   CALEvent ev = WindowEvent(win, "window-fullscreen");
   ev.Bool("fullscreen", on).Str("phase", phase);
   CALEmit(std::move(ev));
+  TitleBarFullScreen(win, on, strcmp(phase, "end") == 0);
 }
 - (void)endFullScreen:(NSWindow*)win is:(bool)on {
   inFullScreenTransition_ = false;
@@ -891,6 +944,11 @@ static void AwaitFrameForResize(NSWindow* win, double waitMs) {
   ev.Num("scale", win.backingScaleFactor);
   CALEmit(std::move(ev));
 }
+// An overlaid title bar's container and window buttons, moved: by AppKit,
+// which is put right once it has finished, or by us, which finds nothing to do.
+- (void)titleBarMoved:(NSNotification*)n {
+  if (titleBarWindow_) OweTitleBarLayout(titleBarWindow_);
+}
 @end
 
 static char kDelegateKey;
@@ -900,8 +958,28 @@ static char kDelegateKey;
 // enter/exit/moved even in non-key windows (menus are non-activating panels)
 // ---------------------------------------------------------------------------
 
+// A rectangle of the content, top-left points, that moves the window or
+// does not. They are asked in order and the last one holding a point answers.
+struct CALDragRegion {
+  NSRect rect;
+  bool drag;
+};
+
 @interface CALBackendView : NSView {
  @public
+  // an overlaid title bar (its own section below): the height asked for, 0
+  // for the system's; AppKit's own height and button places, read before the
+  // first change; the buttons as last seen outside full screen; the drag
+  // areas; the mouse buttons whose press was not the app's; and the last
+  // window-titlebar sent
+  bool overlay_;
+  double barHeight_, systemHeight_, systemMargin_, systemBottom_, buttonStep_;
+  bool layoutOwed_;  // a next turn's layout is queued
+  NSRect buttons_;
+  bool regionsSet_;
+  std::vector<CALDragRegion> regions_;
+  int swallowed_;
+  std::string announced_;
   NSTrackingArea* tracking_;
   // drag and drop (its own section below): the destination's standing
   // answer, the source's masks and provider, and the press a session is
@@ -956,6 +1034,295 @@ id CALAXViewFocused(NSView* view);
 - (BOOL)acceptsFirstMouse:(NSEvent*)event { (void)event; return YES; }
 @end
 
+// ---------------------------------------------------------------------------
+// the title bar overlay: the content view covers the whole window, title bar
+// included, and AppKit draws only the window buttons over it. The renderer
+// draws the bar and says which parts of its drawing move the window. It says
+// so ahead of the press, as rectangles: the press is answered here, on the UI
+// thread, where a worker cannot be asked and the live event is what
+// performWindowDragWithEvent: needs.
+// ---------------------------------------------------------------------------
+
+static CALBackendView* BackendView(NSWindow* win) {
+  NSView* view = win.contentView;
+  return [view isKindOfClass:[CALBackendView class]] ? (CALBackendView*)view : nil;
+}
+
+// In a full-screen Space, or on its way into or out of one, the bar is
+// AppKit's: it slides in over the content.
+static bool TitleBarIsAppKits(NSWindow* win) {
+  return WindowFullScreen(win) ||
+         objc_getAssociatedObject(win, &kFullScreenTransitionKey) != nil;
+}
+
+static double TitleBarHeight(CALBackendView* view) {
+  return view->barHeight_ > 0 ? view->barHeight_ : view->systemHeight_;
+}
+
+// The container AppKit keeps the title bar in, made `height` tall, with the
+// window buttons at `margin` from their side and `bottom` from the bottom.
+// Only what differs is changed, so that running it again is free.
+static void PlaceTitleBar(NSWindow* win, double height, double margin,
+                          double bottom) {
+  CALBackendView* view = BackendView(win);
+  NSButton* close = [win standardWindowButton:NSWindowCloseButton];
+  NSButton* mini = [win standardWindowButton:NSWindowMiniaturizeButton];
+  NSButton* zoom = [win standardWindowButton:NSWindowZoomButton];
+  NSView* bar = close.superview;
+  NSView* container = bar.superview;
+  // moved to another window (full screen's own), they are left alone
+  if (!view || !close || !mini || !zoom || container.window != win) return;
+  NSRect frame = container.superview.bounds;
+  NSRect want = NSMakeRect(0, NSHeight(frame) - height, NSWidth(frame), height);
+  if (!NSEqualRects(container.frame, want)) container.frame = want;
+  // a right-to-left system runs them the other way, from the other side
+  double step = view->buttonStep_;
+  double x = step < 0 ? NSWidth(bar.bounds) - margin - NSWidth(close.frame) : margin;
+  NSButton* buttons[] = {close, mini, zoom};
+  for (int i = 0; i < 3; i++) {
+    NSPoint at = NSMakePoint(x + i * step, bottom);
+    if (!NSEqualPoints(buttons[i].frame.origin, at)) [buttons[i] setFrameOrigin:at];
+  }
+}
+
+static void TakeOverTitleBar(NSWindow* win);
+
+// The renderer's height with the buttons centred in it, where AppKit's own
+// taller bars put them: as far in from the side as they are down, and a point
+// more (28pt bar: x 7; 38pt, a compact toolbar's: 12; 52pt: 19). At 0, the
+// system's layout.
+//
+// AppKit puts its own layout back inside a change of the frame or the title,
+// and moves the other buttons back when one is moved in the middle of that, so
+// this runs once it is done: from windowDidResize:, in the step of a live
+// resize that AppKit commits, and after whatever else moved them, a turn on.
+static void ApplyTitleBarLayout(NSWindow* win) {
+  CALBackendView* view = BackendView(win);
+  if (!view || !view->overlay_ || TitleBarIsAppKits(win)) return;
+  TakeOverTitleBar(win);
+  if (view->systemHeight_ == 0) return;
+  double height = TitleBarHeight(view);
+  double margin = view->systemMargin_, bottom = view->systemBottom_;
+  if (view->barHeight_ > 0) {
+    NSButton* close = [win standardWindowButton:NSWindowCloseButton];
+    bottom = std::floor((height - NSHeight(close.frame)) / 2);
+    margin = bottom + 1;
+  }
+  PlaceTitleBar(win, height, margin, bottom);
+}
+
+static void OweTitleBarLayout(NSWindow* win) {
+  CALBackendView* view = BackendView(win);
+  if (!view || !view->overlay_ || view->layoutOwed_) return;
+  view->layoutOwed_ = true;
+  __weak NSWindow* weak = win;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    NSWindow* later = weak;
+    CALBackendView* v = later ? BackendView(later) : nil;
+    if (!v) return;
+    ApplyTitleBarLayout(later);
+    v->layoutOwed_ = false;  // after, so its own moves ask for no other turn
+    AnnounceTitleBar(later);
+  });
+}
+
+// AppKit's own layout, read before the first change to it, and the frame
+// changes that put it back.
+static void TakeOverTitleBar(NSWindow* win) {
+  CALBackendView* view = BackendView(win);
+  if (view->systemHeight_ > 0) return;
+  [win layoutIfNeeded];
+  NSButton* close = [win standardWindowButton:NSWindowCloseButton];
+  NSButton* mini = [win standardWindowButton:NSWindowMiniaturizeButton];
+  NSButton* zoom = [win standardWindowButton:NSWindowZoomButton];
+  NSView* bar = close.superview;
+  NSView* container = bar.superview;
+  if (!close || !mini || !zoom || !container) return;
+  view->systemHeight_ = NSHeight(container.frame);
+  view->buttonStep_ = NSMinX(mini.frame) - NSMinX(close.frame);
+  view->systemMargin_ = view->buttonStep_ < 0 ? NSWidth(bar.bounds) - NSMaxX(close.frame)
+                                              : NSMinX(close.frame);
+  view->systemBottom_ = NSMinY(close.frame);
+  id delegate = objc_getAssociatedObject(win, &kDelegateKey);
+  if (!delegate) return;
+  for (NSView* moved in @[ container, close, mini, zoom ]) {
+    moved.postsFrameChangedNotifications = YES;
+    [NSNotificationCenter.defaultCenter addObserver:delegate
+                                           selector:@selector(titleBarMoved:)
+                                               name:NSViewFrameDidChangeNotification
+                                             object:moved];
+  }
+}
+
+// The bar's height and the window buttons. In full screen there are none to
+// keep clear of; on the way out of it, where they are going back to.
+static void ReadTitleBar(NSWindow* win, PubWindow* s) {
+  CALBackendView* view = BackendView(win);
+  if (!view || !view->overlay_) return;
+  s->overlay = true;
+  s->barHeight = TitleBarHeight(view);
+  if (WindowFullScreen(win)) return;
+  NSButton* close = [win standardWindowButton:NSWindowCloseButton];
+  NSButton* zoom = [win standardWindowButton:NSWindowZoomButton];
+  if (!TitleBarIsAppKits(win) && close.window == win && zoom.window == win) {
+    view->buttons_ = NSUnionRect([view convertRect:close.bounds fromView:close],
+                                 [view convertRect:zoom.bounds fromView:zoom]);
+  }
+  s->buttons = view->buttons_;
+}
+
+// window-titlebar { windowNumber, handle?, titleBar }: sent when what a
+// renderer lays its bar out by has changed.
+static void AnnounceTitleBar(NSWindow* win) {
+  CALBackendView* view = BackendView(win);
+  if (!view) return;
+  PublishWindow(win);
+  std::string json = TitleBarJson(WindowStateOf(win));
+  if (json == view->announced_) return;
+  view->announced_ = json;
+  CALEvent ev = WindowEvent(win, "window-titlebar");
+  ev.Json("titleBar", json);
+  CALEmit(std::move(ev));
+}
+
+// Into full screen the bar goes back to AppKit's layout, which is what slides
+// in over the content there; out of it ours returns.
+static void TitleBarFullScreen(NSWindow* win, bool entering, bool ended) {
+  CALBackendView* view = BackendView(win);
+  if (!view || !view->overlay_) return;
+  if (entering && !ended && view->systemHeight_ > 0) {
+    PlaceTitleBar(win, view->systemHeight_, view->systemMargin_, view->systemBottom_);
+  }
+  if (ended) ApplyTitleBarLayout(win);
+  AnnounceTitleBar(win);
+}
+
+static void SetTitleBar(NSWindow* win, bool overlay, double height) {
+  CALBackendView* view = BackendView(win);
+  if (!view || !(win.styleMask & NSWindowStyleMaskTitled)) return;
+  if (view->overlay_ && !overlay) {
+    view->barHeight_ = 0;
+    ApplyTitleBarLayout(win);
+  }
+  if (view->overlay_ != overlay) {
+    view->overlay_ = overlay;
+    NSWindowStyleMask mask = win.styleMask & ~NSWindowStyleMaskFullSizeContentView;
+    if (overlay) mask |= NSWindowStyleMaskFullSizeContentView;
+    win.styleMask = mask;
+    win.titlebarAppearsTransparent = overlay;
+    win.titleVisibility = overlay ? NSWindowTitleHidden : NSWindowTitleVisible;
+  }
+  view->barHeight_ = overlay ? height : 0;
+  ApplyTitleBarLayout(win);  // nothing for a bar of the window's own
+}
+
+// setWindowTitleBar's, on a window that is up. AppKit keeps the content's
+// size and place, and grows or shrinks the window's frame around it, so there
+// is no resize to tell of.
+static void ApplyTitleBar(NSWindow* win, bool overlay, double height) {
+  SetTitleBar(win, overlay, height);
+  AnnounceTitleBar(win);
+}
+
+// What a double-click on a title bar does is the user's to say, in System
+// Settings: zoom, minimize, or nothing. "Fill", macOS 15's, has no verb to
+// call, so it zooms, as an unset preference does.
+static void TitleBarDoubleClick(NSWindow* win) {
+  NSString* action =
+      [NSUserDefaults.standardUserDefaults stringForKey:@"AppleActionOnDoubleClick"];
+  if ([action isEqualToString:@"None"]) return;
+  if ([action isEqualToString:@"Minimize"]) {
+    [win performMiniaturize:nil];
+    return;
+  }
+  [win performZoom:nil];
+}
+
+// Whether a press at `p`, content coordinates, moves the window: the last
+// drag area holding it says, and with none ever set the whole bar does. In
+// full screen there is nothing to move, and every press is the app's.
+static bool PointDrags(CALBackendView* view, NSPoint p) {
+  if (!view->overlay_ || WindowFullScreen(view.window)) return false;
+  if (!view->regionsSet_) return p.y < TitleBarHeight(view);
+  bool drag = false;
+  for (const CALDragRegion& region : view->regions_) {
+    if (NSPointInRect(p, region.rect)) drag = region.drag;
+  }
+  return drag;
+}
+
+// The window buttons, and whatever else of AppKit's own is over the content.
+// Not the theme frame itself: at the window's edges it is what is hit, for a
+// resize, and the content has been hearing those presses all along.
+static bool PressIsAppKits(NSEvent* e) {
+  NSView* content = e.window.contentView;
+  NSView* frame = content.superview;
+  NSView* hit = [frame hitTest:e.locationInWindow];
+  return hit && hit != frame && ![hit isDescendantOf:content];
+}
+
+// Whether a mouse button's event is the app's. A press on a window button is
+// AppKit's and goes nowhere; a press on a drag area goes out as
+// window-drag-press, so a renderer can close its menus, while the window
+// moves (mouseDown:, below). The drags and the release of either go nowhere
+// too, since no press of the app's began them.
+static bool AppsMouseEvent(NSEvent* e, const char** type) {
+  CALBackendView* view = BackendView(e.window);
+  if (!view || !view->overlay_) return true;
+  int bit = 1 << (int)e.buttonNumber;
+  switch (e.type) {
+    case NSEventTypeLeftMouseDown:
+    case NSEventTypeRightMouseDown:
+    case NSEventTypeOtherMouseDown:
+      view->swallowed_ &= ~bit;
+      if (PressIsAppKits(e)) {
+        view->swallowed_ |= bit;
+        return false;
+      }
+      if (e.type == NSEventTypeLeftMouseDown &&
+          PointDrags(view, [view convertPoint:e.locationInWindow fromView:nil])) {
+        view->swallowed_ |= bit;
+        *type = "window-drag-press";
+      }
+      return true;
+    case NSEventTypeLeftMouseDragged:
+    case NSEventTypeRightMouseDragged:
+    case NSEventTypeOtherMouseDragged:
+      return !(view->swallowed_ & bit);
+    case NSEventTypeLeftMouseUp:
+    case NSEventTypeRightMouseUp:
+    case NSEventTypeOtherMouseUp: {
+      bool swallowed = view->swallowed_ & bit;
+      view->swallowed_ &= ~bit;
+      return !swallowed;
+    }
+    default:
+      return true;
+  }
+}
+
+@implementation CALBackendView (TitleBar)
+// Under an overlaid bar the content is where the title bar was, and AppKit
+// would move the window from it by itself: from under a tab being pressed.
+- (BOOL)mouseDownCanMoveWindow {
+  return overlay_ ? NO : [super mouseDownCanMoveWindow];
+}
+- (void)mouseDown:(NSEvent*)event {
+  if (!overlay_) {
+    [super mouseDown:event];
+    return;
+  }
+  // Nothing of an overlaid bar's goes on up to the theme frame, which zooms
+  // the window at a double-click: on a tab as much as on an empty stretch.
+  if (!PointDrags(self, [self convertPoint:event.locationInWindow fromView:nil])) return;
+  if (event.clickCount == 2) {
+    TitleBarDoubleClick(self.window);
+  } else {
+    [self.window performWindowDragWithEvent:event];
+  }
+}
+@end
+
 // A panel that can host popups without stealing key status from the owner
 // window (menus, tooltips, dropdowns).
 @interface CALBackendPanel : NSPanel
@@ -983,6 +1350,7 @@ id CALAXViewFocused(NSView* view);
 //                 x, y,                   // top-left global, points (optional)
 //                 resizable, opaque, hasShadow, level,   // level: 'normal'|'popup'|'floating'
 //                 ignoresMouseEvents,     // the pointer passes through (below)
+//                 titleBar,               // { overlay, height } (above)
 //                 backgroundColor })      // [r,g,b,a] or absent
 //
 // On the main thread (pump mode) the window is made in the call and the
@@ -1002,7 +1370,21 @@ struct WindowSpec {
   double background[4] = {0, 0, 0, 1};
   bool placed = false;
   double x = 0, y = 0;
+  bool overlay = false;
+  double barHeight = 0;  // 0: the system's
 };
+
+// titleBar, createWindow2's option and setWindowTitleBar's argument:
+// { overlay: true, height? }, or null for a title bar of the window's own.
+static void ParseTitleBar(Napi::Value v, bool* overlay, double* height) {
+  *overlay = false;
+  *height = 0;
+  if (!v.IsObject()) return;
+  Napi::Object o = v.As<Napi::Object>();
+  *overlay = BBoolOr(o, "overlay", false);
+  double h = BNumOr(o, "height", 0);
+  if (*overlay && std::isfinite(h) && h > 0) *height = h;
+}
 
 static int BTriOr(Napi::Object o, const char* k, bool d) {
   return o.Has(k) ? (int)BBoolOr(o, k, d) : -1;
@@ -1033,6 +1415,7 @@ static WindowSpec ParseWindowSpec(Napi::Object o) {
     s.x = BNumOr(o, "x", 0);
     s.y = BNumOr(o, "y", 0);
   }
+  if (o.Has("titleBar")) ParseTitleBar(o.Get("titleBar"), &s.overlay, &s.barHeight);
   return s;
 }
 
@@ -1065,6 +1448,8 @@ static NSWindow* BuildWindow(const WindowSpec& spec) {
                                NSWindowStyleMaskClosable |
                                NSWindowStyleMaskMiniaturizable;
       if (resizable) mask |= NSWindowStyleMaskResizable;
+      // from the start, so the content is the size asked for, title bar in it
+      if (spec.overlay) mask |= NSWindowStyleMaskFullSizeContentView;
       win = [[NSWindow alloc] initWithContentRect:rect
                                         styleMask:mask
                                           backing:NSBackingStoreBuffered
@@ -1115,10 +1500,12 @@ static NSWindow* BuildWindow(const WindowSpec& spec) {
 
     CALBackendDelegate* delegate = [[CALBackendDelegate alloc] init];
     delegate->wantFullScreen_ = -1;
+    delegate->titleBarWindow_ = win;
     win.delegate = delegate;
     objc_setAssociatedObject(win, &kDelegateKey, delegate,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [win makeFirstResponder:view];
+    if (spec.overlay) SetTitleBar(win, true, spec.barHeight);
     PublishWindow(win);
   }
   return win;
@@ -1150,6 +1537,7 @@ static Napi::Value CreateWindow2(const Napi::CallbackInfo& info) {
     ev.HandleRef("handle", h->id_);
     ev.Num("windowNumber", (double)win.windowNumber);
     CALEmit(std::move(ev));
+    if (spec.overlay) AnnounceTitleBar(win);
   });
   return handle;
 }
@@ -1208,7 +1596,10 @@ static Napi::Value HideWindowFn(const Napi::CallbackInfo& info) {
 
 static Napi::Value SetWindowTitle(const Napi::CallbackInfo& info) {
   NSString* title = BToNSString(info[1]);
-  OnWindow(info[0], ^(NSWindow* win) { win.title = title; });
+  OnWindow(info[0], ^(NSWindow* win) {
+    win.title = title;
+    ApplyTitleBarLayout(win);  // a new title puts AppKit's layout back
+  });
   return info.Env().Undefined();
 }
 
@@ -1258,7 +1649,53 @@ static Napi::Value SetWindowFrame(const Napi::CallbackInfo& info) {
   return info.Env().Undefined();
 }
 
-// -> { x, y, width, height, scale, visible, occluded, key, ignoresMouseEvents }
+// setWindowTitleBar(win, { overlay, height? } | null) — createWindow2's
+// titleBar, changed on a live window; window-titlebar says what came of it.
+static Napi::Value SetWindowTitleBar(const Napi::CallbackInfo& info) {
+  bool overlay;
+  double height;
+  ParseTitleBar(info.Length() > 1 ? info[1] : info.Env().Null(), &overlay, &height);
+  OnWindow(info[0], ^(NSWindow* win) { ApplyTitleBar(win, overlay, height); });
+  return info.Env().Undefined();
+}
+
+// setWindowDragRegions(win, [{ x, y, width, height, drag }] | null) — where a
+// press moves a window with an overlaid title bar, content points from its
+// top-left; the last rectangle holding the press says. null, the start: the
+// whole bar.
+static Napi::Value SetWindowDragRegions(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  Napi::Value v = info.Length() > 1 ? info[1] : env.Null();
+  bool set = v.IsArray();
+  if (!set && !v.IsNull() && !v.IsUndefined()) {
+    Napi::TypeError::New(env, "setWindowDragRegions(win, regions): regions is an "
+                              "array of { x, y, width, height, drag }, or null")
+        .ThrowAsJavaScriptException();
+    return env.Undefined();
+  }
+  std::vector<CALDragRegion> regions;
+  if (set) {
+    Napi::Array list = v.As<Napi::Array>();
+    for (uint32_t i = 0; i < list.Length(); i++) {
+      Napi::Value item = list.Get(i);
+      if (!item.IsObject()) continue;
+      Napi::Object r = item.As<Napi::Object>();
+      regions.push_back({NSMakeRect(BNumOr(r, "x", 0), BNumOr(r, "y", 0),
+                                    BNumOr(r, "width", 0), BNumOr(r, "height", 0)),
+                         BBoolOr(r, "drag", true)});
+    }
+  }
+  OnWindow(info[0], ^(NSWindow* win) {
+    CALBackendView* view = BackendView(win);
+    if (!view) return;
+    view->regionsSet_ = set;
+    view->regions_ = regions;
+  });
+  return env.Undefined();
+}
+
+// -> { x, y, width, height, scale, visible, occluded, key, ignoresMouseEvents,
+//      liveResize, fullscreen, zoomed, miniaturized, titleBar }
 // — content rect, top-left global coordinates, points. (windowState reads
 // the same shape from the published copy, by window number.) From a worker
 // it is that copy: null until the window is made.
@@ -1550,6 +1987,7 @@ static void DispatchEvent2(NSEvent* e) {
     default: return;
   }
   if ((mouse || crossing) && (!e.window || StatusWindowEvent(e))) return;
+  if (mouse && !wheel && !AppsMouseEvent(e, &type)) return;
   // The press a drag session is begun from (beginDrag): the latest
   // left-button down or drag in the window, recorded before JS sees it so a
   // beginDrag from inside this very callback has it.
@@ -8921,6 +9359,8 @@ void InitBackend(Napi::Env env, Napi::Object exports) {
   BFN("showWindow", ShowWindowFn);
   BFN("hideWindow", HideWindowFn);
   BFN("setWindowTitle", SetWindowTitle);
+  BFN("setWindowTitleBar", SetWindowTitleBar);
+  BFN("setWindowDragRegions", SetWindowDragRegions);
   BFN("setWindowSharing", SetWindowSharing);
   BFN("setWindowIgnoresMouseEvents", SetWindowIgnoresMouseEvents);
   BFN("windowNumberAtPoint", WindowNumberAtPoint);

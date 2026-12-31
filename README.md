@@ -126,7 +126,7 @@ waits on the UI thread (`test/threaded-verbs.js` covers each row):
 | from a worker | verbs |
 | --- | --- |
 | unchanged, on the calling thread | surfaces and video surfaces, every `ctx*` (`ctxDrawSymbol` included), layouts and fonts, `symbolSize`, `pasteboardTypeForMIME`, `pasteboardTypeInfo`, `contentTypeFor`, `colorSpace`, `lastInputMs`, `axActive`, `axListening`, `axAnnounce` (its answer; the post is queued) |
-| a command, answering nothing | `initApp`, `setActivationPolicy`, `setAppName`, `activateApp`, `showWindow`, `hideWindow`, `setWindowFrame`, `setWindowTitle`, `setWindowMinMax`, `setWindowFullScreen`, `setWindowZoomed`, `setWindowMiniaturized`, `setWindowIgnoresMouseEvents`, `invalidateWindowShadow`, `destroyWindow2`, `setCursor`, `setCursorImage`, `setMainMenu`, `setDockMenu`, `setDockBadge`, `cancelUserAttention`, `setStatusItem`, `setStatusItemMenu`, `removeStatusItem`, `registerDropTypes`, `setDropResponse`, `pasteboardWriteText`, `pasteboardWrite`, `pasteboardClear`, `cancelPanel`, `cancelPopUpMenu`, `axUpdate`, `axFocusChanged`, `axClear`; the test posts `postMouseEvent`, `postKeyEvent`, `postAppleEvent`, `postAccessibilityDisplayChange` |
+| a command, answering nothing | `initApp`, `setActivationPolicy`, `setAppName`, `activateApp`, `showWindow`, `hideWindow`, `setWindowFrame`, `setWindowTitle`, `setWindowTitleBar`, `setWindowDragRegions`, `setWindowMinMax`, `setWindowFullScreen`, `setWindowZoomed`, `setWindowMiniaturized`, `setWindowIgnoresMouseEvents`, `invalidateWindowShadow`, `destroyWindow2`, `setCursor`, `setCursorImage`, `setMainMenu`, `setDockMenu`, `setDockBadge`, `cancelUserAttention`, `setStatusItem`, `setStatusItemMenu`, `removeStatusItem`, `registerDropTypes`, `setDropResponse`, `pasteboardWriteText`, `pasteboardWrite`, `pasteboardClear`, `cancelPanel`, `cancelPopUpMenu`, `axUpdate`, `axFocusChanged`, `axClear`; the test posts `postMouseEvent`, `postKeyEvent`, `postAppleEvent`, `postAccessibilityDisplayChange` |
 | a handle at the call | `createWindow2`, followed by `window-created { handle, windowNumber }`; every event about the window, input included, carries `handle`, so `ev.handle === win` |
 | | `windowRootLayer`, allocated with the window |
 | | `createStatusItem`: its clicks carry the handle, and it is held until `removeStatusItem` |
@@ -1930,6 +1930,56 @@ native.setCursorImage(rgba, width, height, hotX, hotY, scale);
 ```
 
 Either stands until the next cursor is set. Each side is at most 1024 pixels.
+
+## Drawing in the title bar
+
+A window can have its content view cover the whole of it, with AppKit drawing
+only the three window buttons over the top: the way a browser puts its tabs
+beside them.
+
+```js
+const win = native.createWindow2({
+  width: 900,
+  height: 600, // the content's, and the window's: the bar is inside it
+  titleBar: { overlay: true, height: 40 }, // height: points; absent, the system's 28
+});
+
+native.setWindowDragRegions(win, [
+  { x: 0, y: 0, width: 900, height: 40, drag: true }, // the bar moves the window
+  { x: 80, y: 0, width: 200, height: 40, drag: false }, // but not from a tab
+]);
+```
+
+- `titleBar` is `{ overlay: true, height? }`, or null for a title bar of the
+  window's own. `setWindowTitleBar(win, titleBar)` changes it on a live
+  window: the content keeps its size and place, and the frame changes around
+  it.
+- The buttons are centred in the height, as far in from the side as they are
+  down and a point more, as AppKit's own taller bars have them. A
+  right-to-left system keeps them at the right.
+- `getWindowFrame(win).titleBar` is `{ height, buttons }`, or null for a
+  window with its own bar. `buttons` is the rectangle of the three in content
+  coordinates, to draw clear of, and **null in full screen**, where the bar
+  is AppKit's again and slides in over the content. A change is told as
+  `window-titlebar { windowNumber, handle?, titleBar }`; in threaded mode one
+  follows `window-created`.
+- `setWindowDragRegions(win, regions)` says where a press moves the window,
+  in content points from the top-left; the last rectangle holding the point
+  answers. They are rectangles given ahead of the press because the press is
+  answered on the UI thread, with the live event
+  `performWindowDragWithEvent:` needs, and a worker cannot be asked there.
+  Null, which is how a window starts, is the whole bar; `[]` is nowhere. In
+  full screen there is nothing to move, and every press is a `mousedown`.
+- A press on a drag area arrives as **`window-drag-press`** and not as
+  `mousedown`, and neither its drags nor its release arrive: it is there for
+  a renderer to close its menus by. A double-click zooms or minimizes as the
+  user set it in System Settings.
+- A press on a window button arrives as nothing.
+
+No toolbar is used for the taller bar: an `NSToolbar` takes every click over
+it, so nothing drawn there could be pressed. The title bar's container is
+resized instead, and the buttons moved, which AppKit undoes inside a change
+of the frame or title; they are put back once it has finished.
 
 ## Dock & app presence
 

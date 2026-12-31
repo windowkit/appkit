@@ -299,6 +299,10 @@ jobs:
         run: node test/threaded-resize.js
       - name: A live resize's begin and end, in pump mode
         run: node test/live-resize.js
+      - name: The title bar overlay — button geometry at each height, presses on drag areas and buttons, the double-click, full screen
+        run: node test/title-bar.js
+      - name: The title bar overlay from a worker — window-titlebar, and drag areas answered on the UI thread
+        run: node test/threaded-title-bar.js
       - name: The activation policy before launch — APPKIT_ACTIVATION_POLICY and runMain({ activationPolicy })
         run: node test/activation-policy.js
       - name: The session's idle time — lastInputMs, before initApp and from a worker
